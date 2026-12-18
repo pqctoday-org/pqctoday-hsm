@@ -22,7 +22,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"      # openssh-pkcs11/
 HSM_ROOT="$(cd "$ROOT/.." && pwd)"            # pqctoday-hsm/
-OPENSSH_VERSION="V_10_3_P1"
+OPENSSH_VERSION="V_10_6_P2"
 OPENSSH_SRC="$ROOT/build/openssh-src"
 OUTPUT_DIR="$ROOT/dist"
 
@@ -60,7 +60,8 @@ fi
 # rewrites Makefile.in to reference ssh-mldsa.o AND ssh-slhdsa.o, so a missing
 # ssh-slhdsa.c fails the build at link time rather than here.
 echo "[openssh-pkcs11] Applying ML-DSA-44/65/87 (draft-sfluhrer-ssh-mldsa-08) +"
-echo "[openssh-pkcs11] SLH-DSA 8-parameter-set (draft-josefsson-ssh-sphincs-02) patches..."
+echo "[openssh-pkcs11] SLH-DSA 8-parameter-set (draft-josefsson-ssh-sphincs-02) patches,"
+echo "[openssh-pkcs11] and token signing for ssh-mldsa44-ed25519 (draft-ietf-sshm-composite-sigs)..."
 cp "$ROOT/patches/ssh-mldsa.c"  "$OPENSSH_SRC/"
 cp "$ROOT/patches/ssh-slhdsa.c" "$OPENSSH_SRC/"
 (cd "$OPENSSH_SRC" && python3 "$ROOT/patches/apply_mldsa_patches.py")

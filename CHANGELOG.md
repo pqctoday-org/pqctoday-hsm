@@ -8,6 +8,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **`openssh-pkcs11`: OpenSSH base moved from 10.3p1 to 10.6p2.** The ML-DSA
+  and SLH-DSA patches applied unchanged. The connector now also signs
+  OpenSSH's own composite key `ssh-mldsa44-ed25519` on the token (two token
+  keys, one `C_Sign` each, paired by the connector's own `CKA_ID` convention;
+  stock OpenSSH signs this key in software only), and the WASM handshake
+  reports the KEX and host-key names OpenSSH actually negotiated. New tests
+  cover the composite key and the `sntrup761x25519-sha512` key exchange.
+  Details: `openssh-pkcs11/CHANGELOG.md`.
+
 ## [0.33.0] — 2026-11-14
 
 Engine files: engines-7 (`openssl-pkcs11-a013c43c.tar.gz`, built from `a013c43c6`).

@@ -75,12 +75,15 @@
     },
     "openssh": {
       "name": "OpenSSH portable",
-      "version": "10.3p1 (tag V_10_3_P1, commit 2d98db98331803cbb820211b2fb0d31a6e71e58e)",
-      "license": "LicenseRef-OpenSSH (BSD-style and ISC terms, see the text)",
-      "copyright": ["Tatu Ylonen, the OpenBSD project and the other authors named in the licence text"],
+      "version": "10.6p2 (tag V_10_6_P2, commit d449e662b6b8b8cb20e852d8084c269af1c5e8f1)",
+      "license": "LicenseRef-OpenSSH (BSD-style and ISC terms, see the text); bundled libcrux code is MIT",
+      "copyright": [
+        "Tatu Ylonen, the OpenBSD project and the other authors named in the licence text",
+        "Copyright (c) 2024 Cryspen (libcrux ML-KEM and ML-DSA code bundled in OpenSSH as libcrux_internal.h, MIT)"
+      ],
       "source": "https://github.com/openssh/openssh-portable",
-      "modified": "ML-DSA and SLH-DSA key types and PKCS#11 signing, by PQC Today, LLC; see openssh-pkcs11/NOTICE",
-      "licenseFiles": ["openssh-pkcs11/LICENSE", "openssh-pkcs11/NOTICE"]
+      "modified": "ML-DSA and SLH-DSA key types and PKCS#11 signing, and PKCS#11 signing for the ssh-mldsa44-ed25519 key type, by PQC Today, LLC; see openssh-pkcs11/NOTICE",
+      "licenseFiles": ["openssh-pkcs11/LICENSE", "openssh-pkcs11/NOTICE", "engines/notices/texts/openssh-libcrux/LICENSE-MIT.txt"]
     },
     "strongswan": {
       "name": "strongSwan",
