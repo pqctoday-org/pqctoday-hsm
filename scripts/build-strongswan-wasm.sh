@@ -629,6 +629,12 @@ else
     echo "[build]          Run pqctoday-hsm/scripts/build-openssl-wasm.sh first."
 fi
 
+# libsofthsmv3-static.a is C++ (exceptions, typeinfo, std::* vtables): charon is
+# linked as a C program by emcc, which does not pull libc++/libc++abi on its own
+# (wasm-ld: undefined symbol: vtable for __cxxabiv1::__class_type_info). Append
+# them after the archives that need them.
+CHARON_EXTRA_LDADD="$CHARON_EXTRA_LDADD -lc++ -lc++abi"
+
 # LDFLAGS here apply to ALL link steps (libraries + charon). Library
 # link steps use emar — Emscripten flags like -s ALLOW_MEMORY_GROWTH
 # are ignored by emar so they're safe. EXPORTED_FUNCTIONS etc. only
