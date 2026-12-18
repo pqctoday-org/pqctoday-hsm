@@ -888,7 +888,7 @@ if [[ $RUN_CPP == 1 ]]; then
      ENGINE=./build/src/lib/libsofthsmv3.so; [ -f \"\$ENGINE\" ] || ENGINE=./build/src/lib/libsofthsmv3.dylib; \
      LD_LIBRARY_PATH=$OSSL_LIB ./build/p11_v32_compliance_test --engine \"\$ENGINE\" \
        --workdir ./build/p11_v32_compliance_workdir --report ./cpp_compliance_report \
-       --engine-commit \$(git rev-parse HEAD) && \
+       --engine-commit $(git -C "$ROOT" rev-parse HEAD) && \
      python3 scripts/check_pkcs11_reports_fresh.py --cpp"
 fi
 
