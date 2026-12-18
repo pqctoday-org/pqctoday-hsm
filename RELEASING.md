@@ -32,7 +32,7 @@ PR; a release needs the full evidence set behind it.
      `pqctoday-sandbox`'s `pqc-grpc` stack up)
    - `--openssl-provider` — the vendored OpenSSL provider
      (`src/vendor/pkcs11-provider`) against both engines under a real
-     OpenSSL 3.6.3 oracle
+     OpenSSL 3.5.10 build (plus a separate test-only OpenSSL 3.6.5 that only checks LMS signatures)
 
    A run missing `--tls-interop` because no OpenSSL ≥ 3.6 oracle was
    available is a real, note-worthy gap, not a silent skip — say so in the
