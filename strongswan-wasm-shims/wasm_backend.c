@@ -188,6 +188,14 @@ extern void wasm_kernel_register(void);
 
 void wasm_setup_config(int unused)
 {
+    /* ML-DSA-87, SLH-DSA and large composite IKE_AUTH messages exceed the
+     * stock charon.max_packet (10000), and the reassembly then fails with
+     * "fragmented IKE message exceeds the maximum packet size". Raise the
+     * default unless strongswan.conf already sets it. */
+    if (lib->settings->get_int(lib->settings, "%s.max_packet", -1, lib->ns) < 0)
+    {
+        lib->settings->set_int(lib->settings, "%s.max_packet", 200000, lib->ns);
+    }
     peer_cfg_t *peer_cfg;
     ike_cfg_t *ike_cfg;
     child_cfg_t *child_cfg;

@@ -118,7 +118,7 @@ const PLUGINS = 'pem pkcs1 pkcs8 x509 pubkey pkcs11 nonce aes sha1 sha2 hmac kdf
 const confData = (rekey) => `charon {
   threads = 4
   fragment_size = 1500
-  max_packet = 200000
+  # max_packet deliberately NOT set: the engine default (wasm_setup_config) must carry the largest scenarios
   integrity_test = no
   load_modular = no
   load = ${PLUGINS}

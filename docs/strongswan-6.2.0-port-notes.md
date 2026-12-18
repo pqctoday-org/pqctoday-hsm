@@ -250,3 +250,51 @@ RFC 8784 PPK (classical, hybrid); IKE_SA + CHILD_SA rekey; four negative scenari
 ### PPK (RFC 8784)
 
 `WASM_PPK_ID`, `WASM_PPK`, `WASM_PPK_REQUIRED=1` (all optional) feed `peer_cfg` `ppk_id` / `OPT_PPK_REQUIRED` and a `SHARED_PPK` credential. Evidence: `N(USE_PPK)` in IKE_SA_INIT, `N(PPK_ID)` in IKE_AUTH, `using PPK for PPK_ID 'ppk-test-1'` on both peers; mismatching secrets give `tried 1 shared key ... but MAC mismatched` / `AUTHENTICATION_FAILED`; required-but-missing gives `selected peer config 'wasm' unacceptable: PPK policy mismatch`.
+
+## Phase 4 — composite key/certificate generation inside the WASM build
+
+### Interface (`strongswan-wasm-shims/wasm_backend.c`, exported as `_wasm_gen_composite`)
+
+```c
+char *wasm_gen_composite(const char *type_name, const char *dn, int valid_days,
+                         const char *key_path, const char *cert_path, int ca);
+```
+
+- `type_name`: a pki type name from `compsigs_params.c`, e.g. `mldsa65+ecdsa256`, `mldsa65+rsa3072pss`,
+  `mldsa65+ed25519`, `mldsa87+rsa4096pss`. Any of the 18 variants works without a rebuild.
+- `dn`: subject, e.g. `CN=vpn-initiator, O=PQC-Simulation`. `valid_days`: validity from now (not-before is now − 60 s).
+- `key_path` / `cert_path`: where the private key (PEM) and the self-signed certificate (PEM) are written in the
+  Emscripten FS. The Hub uses `/etc/ipsec.d/private/<role>.key` and `/etc/ipsec.d/certs/<role>.crt`.
+- `ca`: pass **0**. See "No SubjectKeyIdentifier" below.
+- Returns the certificate PEM (malloc'd: the caller reads it with `UTF8ToString` and calls `_free`), or NULL on failure.
+- Built with strongSwan's own credential builders (`CRED_PRIVATE_KEY` + `BUILD_KEY_SIZE`, `CRED_CERTIFICATE`/`CERT_X509`
+  with `BUILD_SIGNING_KEY`), the same path as `pki --gen` / `pki --self`. No hand-written DER.
+- Callable **before `_main`**: it does its own `library_init`, loads a small plugin set (including `compsigs`) and
+  `library_deinit()`s, so charon starts clean afterwards. Call it after the module is READY and before START.
+- Env (read in `preRun` at INIT, so too late afterwards): `WASM_LOCAL_PRIVKEY_FILE=/etc/ipsec.d/private/<role>.key`
+  makes charon load that key into memory and authenticate with it. The local id defaults to the key id
+  (`KEYID_PUBKEY_SHA1`) unless `WASM_LOCAL_KEYID` is set. Each peer also needs the other's certificate at
+  `/etc/ipsec.d/certs/<other>.crt` (WRITE_FILES before START). The charon plugin list must include `compsigs`.
+
+### The daemon holds the composite key, not the token
+
+`compsigs_private_key_load()` accepts only a blob (ML-DSA seed followed by the traditional private key). The plugin has
+no PKCS#11 constructor and the token has no composite mechanism. So the composite private key is generated and
+kept in the charon (daemon) memory/filesystem inside the worker, and signing is done by charon. It never leaves the
+worker. The token (PKCS#11 panel) still holds ML-DSA, RSA and SLH-DSA keys; composite is the exception, and the UI
+must say so.
+
+### No SubjectKeyIdentifier
+
+The 6.2.0 x509 builder (`x509_cert.c`) adds SKI only for `X509_CA`, `X509_OCSP_SIGNER` or `X509_CRL_SIGN`. `X509_CA` also
+sets keyUsage to keyCertSign|cRLSign, and charon then rejects the certificate (`rejecting certificate without
+digitalSignature or nonRepudiation keyUsage flags`). `X509_OCSP_SIGNER` would give SKI but adds a misleading ocspSigning
+EKU. The builder cannot emit a digitalSignature keyUsage, so end-entity composite certs carry no SKI and charon names
+the peer by the SHA-1 key id of its public key. Tests take that id from the peer's own `(myself)` log line.
+
+### max_packet
+
+Stock `charon.max_packet` is 10000. ML-DSA-87, SLH-DSA and the largest composites exceed it and IKE_AUTH reassembly
+fails (`fragmented IKE message exceeds the maximum packet size`). `wasm_setup_config()` now sets
+`charon.max_packet = 200000` unless strongswan.conf already sets it, so the Hub needs no config line. The test
+no longer sets it, so all scenarios (ML-DSA-87, SLH-DSA, `MLDSA87_RSA4096_PSS`) pass on the engine default alone.
