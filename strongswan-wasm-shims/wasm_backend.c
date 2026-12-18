@@ -293,6 +293,44 @@ void wasm_setup_config(int unused)
     peer_data.cert_policy = (wasm_auth_mode == 1) ? CERT_ALWAYS_SEND : CERT_SEND_IF_ASKED;
     peer_data.unique      = UNIQUE_NO;
     peer_data.keyingtries = 1;
+    /* WASM_IKE_REKEY_SECS: IKE_SA rekey time in seconds (default: charon's
+     * own, i.e. effectively none inside a short browser session). Lets a
+     * test or the workshop show a real IKE_SA rekey. */
+    {
+        const char *rk = getenv("WASM_IKE_REKEY_SECS");
+        if (rk && atoi(rk) > 0)
+        {
+            peer_data.rekey_time = atoi(rk);
+        }
+    }
+    /* RFC 8784 post-quantum preshared key. WASM_PPK_ID names the PPK,
+     * WASM_PPK carries its secret (plain string), WASM_PPK_REQUIRED=1 makes
+     * the peer refuse an IKE_SA without it. The secret goes into the same
+     * mem_cred mechanism as the PSK (SHARED_PPK owned by the PPK id). */
+    {
+        const char *ppk_id_env  = getenv("WASM_PPK_ID");
+        const char *ppk_env     = getenv("WASM_PPK");
+        const char *ppk_req_env = getenv("WASM_PPK_REQUIRED");
+        if (ppk_id_env && *ppk_id_env && ppk_env && *ppk_env)
+        {
+            identification_t *ppk_ident = identification_create_from_string(
+                                                        (char *)ppk_id_env);
+            mem_cred_t *ppk_creds = mem_cred_create();
+            peer_data.ppk_id = ppk_ident->get_ref(ppk_ident);
+            ppk_creds->add_shared(ppk_creds,
+                shared_key_create(SHARED_PPK,
+                    chunk_clone(chunk_create((u_char *)ppk_env, strlen(ppk_env)))),
+                ppk_ident, NULL);
+            lib->credmgr->add_set(lib->credmgr, &ppk_creds->set);
+            if (ppk_req_env && !strcmp(ppk_req_env, "1"))
+            {
+                peer_data.options |= OPT_PPK_REQUIRED;
+            }
+            DBG1(DBG_CFG, "WASM: PPK configured, id=%Y required=%s",
+                 peer_data.ppk_id, (ppk_req_env && !strcmp(ppk_req_env, "1"))
+                                   ? "yes" : "no");
+        }
+    }
     peer_cfg = peer_cfg_create("wasm", ike_cfg, &peer_data);
 
     if (wasm_auth_mode == 1)
@@ -407,6 +445,46 @@ void wasm_setup_config(int unused)
             }
         }
 
+        /* WASM_LOCAL_PRIVKEY_FILE: private key held in process memory,
+         * loaded from the worker FS (PEM/PKCS#8). Needed for composite
+         * ML-DSA keys, which the compsigs plugin builds from a single
+         * seed||traditional-key blob and cannot take from a PKCS#11 token
+         * (compsigs_private_key.c: compsigs_private_key_load accepts only
+         * BUILD_BLOB / BUILD_BLOB_ASN1_DER). The identity is then the key's
+         * SHA-1 public-key fingerprint as ID_KEY_ID unless WASM_LOCAL_KEYID
+         * is given. */
+        static char fp_hex[2 * 64 + 1];
+        const char *priv_file_env = getenv("WASM_LOCAL_PRIVKEY_FILE");
+        if (priv_file_env && *priv_file_env)
+        {
+            private_key_t *fkey = lib->creds->create(lib->creds,
+                CRED_PRIVATE_KEY, KEY_ANY,
+                BUILD_FROM_FILE, priv_file_env, BUILD_END);
+            chunk_t fp;
+            if (fkey && fkey->get_fingerprint(fkey, KEYID_PUBKEY_SHA1, &fp))
+            {
+                mem_cred_t *fcreds = mem_cred_create();
+                size_t k;
+                for (k = 0; k < fp.len && k < 64; k++)
+                {
+                    sprintf(fp_hex + 2 * k, "%02x", fp.ptr[k]);
+                }
+                fcreds->add_key(fcreds, fkey);
+                lib->credmgr->add_set(lib->credmgr, &fcreds->set);
+                if (!local_keyid_env || !*local_keyid_env)
+                {
+                    local_keyid_env = fp_hex;
+                }
+                DBG1(DBG_CFG, "WASM: loaded in-memory private key from %s (type %N), keyid %s",
+                     priv_file_env, key_type_names, fkey->get_type(fkey), fp_hex);
+            }
+            else
+            {
+                DBG1(DBG_CFG, "WASM: FAILED to load private key from %s — IKE_AUTH will fail",
+                     priv_file_env);
+            }
+        }
+
         auth_local = auth_cfg_create();
         auth_local->add(auth_local, AUTH_RULE_AUTH_CLASS, AUTH_CLASS_PUBKEY);
         if (my_cert)
@@ -460,6 +538,16 @@ void wasm_setup_config(int unused)
     memset(&child_data, 0, sizeof(child_data));
     child_data.mode = MODE_TUNNEL;
     child_data.start_action = ACTION_NONE;
+    /* WASM_CHILD_REKEY_SECS: CHILD_SA rekey time in seconds (same purpose as
+     * WASM_IKE_REKEY_SECS). */
+    {
+        const char *rk = getenv("WASM_CHILD_REKEY_SECS");
+        if (rk && atoi(rk) > 0)
+        {
+            child_data.lifetime.time.rekey = atoi(rk);
+            child_data.lifetime.time.life  = atoi(rk) * 4;
+        }
+    }
     child_cfg = child_cfg_create("wasm-child", &child_data);
     child_cfg->add_proposal(child_cfg, proposal_create_from_string(PROTO_ESP,
                                                                    (char *)proposal_esp));
