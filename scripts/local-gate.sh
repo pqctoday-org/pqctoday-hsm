@@ -147,6 +147,7 @@ RUN_RELEASE_XMSS=0
 RUN_JAVAJCE=0
 RUN_JAVAJCE_REMOTE=0
 RUN_OPENSSL_PROVIDER=0
+RUN_STRONGSWAN=0
 for arg in "$@"; do
   case "$arg" in
     --cpp) RUN_CPP=1 ;;
@@ -157,6 +158,7 @@ for arg in "$@"; do
     --javajce) RUN_JAVAJCE=1 ;;
     --javajce-remote) RUN_JAVAJCE_REMOTE=1 ;;
     --openssl-provider) RUN_OPENSSL_PROVIDER=1 ;;
+    --strongswan) RUN_STRONGSWAN=1 ;;
     --all) RUN_CPP=1; RUN_ACVP_WASM=1; RUN_TLS_INTEROP=1; RUN_RELEASE_XMSS=1; RUN_JAVAJCE=1; RUN_JAVAJCE_REMOTE=1; RUN_OPENSSL_PROVIDER=1 ;;
     *) echo "unknown flag: $arg" >&2; exit 2 ;;
   esac
@@ -913,6 +915,24 @@ if [[ $RUN_OPENSSL_PROVIDER == 1 ]]; then
   # never counted as a pass.
   run_step "OpenSSL provider coverage (107 PASS / 0 FAIL / 0 XFAIL / 0 XPASS / 5 SKIP on 3.5)" \
     "cd $AG_CONTAINER_ROOT && bash scripts/test-openssl-provider.sh"
+fi
+
+if [[ $RUN_STRONGSWAN == 1 ]]; then
+  # strongSwan WASM engine: plugin set + real headless two-peer IKEv2 handshakes.
+  # Opt-in and NOT part of --all: it BUILDS NOTHING, it needs the output of a
+  # strongSwan build you ran first (scripts/build-strongswan-wasm.sh in the pinned
+  # emsdk image with BUILD_ROOT=<dir> SKIP_INSTALL_TO_HUB=1). Point it at that
+  # output with STRONGSWAN_CHARON_DIR=<BUILD_ROOT>/strongswan-6.2.0/src/charon
+  # (the directory holding `charon` and `charon.wasm`). A missing build FAILS the
+  # step (never skips). The upstream CI does not build strongSwan WASM, so this
+  # runs here only. tests/strongswan-handshake.mjs exits non-zero on any failed
+  # scenario and passes its negative scenarios (wrong PSK, absent key, PPK
+  # mismatch) only when the handshake is refused.
+  SSW_DIR="${STRONGSWAN_CHARON_DIR:-/tmp/strongswan-build/strongswan-6.2.0/src/charon}"
+  run_step_host "strongSwan WASM plugin set (wasm-objdump, required plugins present)" \
+    "docker run --rm -v '$ROOT:/src:ro' -v '$SSW_DIR:/charon:ro' -w /src --entrypoint bash $EMSDK_IMAGE -c 'apt-get update -qq >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq wabt >/dev/null 2>&1 && bash scripts/verify-strongswan-plugins.sh /charon/charon.wasm'"
+  run_step_host "strongSwan WASM headless handshakes (PSK, ML-DSA, RSA, composite, PPK, rekey + negative)" \
+    "cd '$ROOT' && node tests/strongswan-handshake.mjs --charon-dir '$SSW_DIR' --log-dir '$ROOT/.gate-strongswan-logs' 2>&1 | tail -40"
 fi
 
 if [[ $RUN_ACVP_WASM == 1 ]]; then
