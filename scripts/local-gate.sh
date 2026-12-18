@@ -27,7 +27,7 @@
 #  13. (--tls-interop) §3.3.3 hybrid TLS groups vs real OpenSSL 3.6  [opt-in]
 #  14. (--javajce) JavaJCE provider suite (mvn test) in pqc-dev-sandbox  [opt-in]
 #  15. (--javajce-remote) JavaJCE-remote gRPC provider suite vs live pqc-grpc  [opt-in]
-#  16. (--openssl-provider) vendored pkcs11-provider vs real OpenSSL 3.6, both
+#  16. (--openssl-provider) vendored pkcs11-provider vs real OpenSSL 3.5, both
 #                            engines (27 PASS / 0 FAIL / 0 XFAIL / 0 XPASS)  [opt-in]
 #
 # Steps 8-9 (Rust PKCS#11 conformance, differential harness) were opt-in
@@ -854,21 +854,26 @@ if [[ $RUN_CPP == 1 ]]; then
   # build/ and that copy is discarded; this explicit run is what regenerates
   # the checked-in copy, with the freshness guard immediately after it.
   #
-  # OpenSSL >= 3.6 is required to even COMPILE now, not just for
-  # --tls-interop's own proof below: src/vendor/pkcs11-provider's ML-KEM
-  # CMS-decrypt code (commit 2cca4f0) uses
-  # OSSL_PKEY_PARAM_CMS_RI_TYPE/CMS_RECIPINFO_KEM — real OpenSSL RFC 9629
-  # KEMRecipientInfo support that landed in 3.6, confirmed absent from
-  # 3.5.6's own headers (undeclared-identifier compile errors, not a
-  # warning — found live running the real --all gate, 2026-08-25). Same
-  # env-var override pattern and default path as --tls-interop below, so
-  # a host that already staged that build for TLS interop needs no extra
-  # setup. -DBUILD_TESTS=ON is also required and was previously missing
+  # OpenSSL 3.5.10 (long-term support) is the build everything links. The
+  # provider's ML-KEM CMS-decrypt code (OSSL_PKEY_PARAM_CMS_RI_TYPE, RFC 9629
+  # KEMRecipientInfo) and the security-category parameter exist only in 3.6+
+  # headers, so those lines are guarded with #ifdef in src/vendor/pkcs11-provider
+  # and simply not offered on 3.5 (2026-12-18; before that the 3.5.6 headers
+  # stopped the compile). Same env-var override pattern and default path as
+  # --tls-interop below.
+  #
+  # LMS: 3.5 has no LMS. The HSS/LMS cross-check (lms_xdr_verify) links a
+  # separate, TEST-ONLY OpenSSL 3.6.5 built with enable-lms under
+  # $LMS_ORACLE_ROOT (scripts/gate-container/openssl-lms-oracle.sh). It is end of
+  # life and is never linked into an engine, the provider or any bundle.
+  #
+  # -DBUILD_TESTS=ON is also required and was previously missing
   # here entirely — CMakeLists.txt defaults it OFF, so this step only
   # ever found tests because a stale, undocumented `build/` from long ago
-  # happened to have it cached; the `test -d build ||` guard below means
-  # a truly fresh checkout would have silently found zero tests.
+  # happened to have it cached; the configure below is now always run with
+  # these options, so a fresh checkout cannot silently find zero tests.
   OSSL_ROOT="${OPENSSL_ROOT_DIR:-/usr/local/ssl}"
+  LMS_ORACLE_ROOT="${LMS_ORACLE_ROOT:-/opt/openssl-lms-oracle}"
   OSSL_LIB="${OPENSSL_LIB_DIR:-/usr/local/ssl/lib}"
   # >/dev/null removed from the build/compliance-test sub-steps below (was
   # silencing a multi-minute build + a several-hundred-case conformance
@@ -876,7 +881,8 @@ if [[ $RUN_CPP == 1 ]]; then
   # pass/fail here has always come from `&&`-chained exit codes, never from
   # matching this output, so surfacing it changes nothing but visibility.
   run_step "C++ ctest (incl. PKCS#11 v3.2 compliance harness) + report freshness" \
-    "cd $AG_CONTAINER_ROOT && (test -d build || cmake -S . -B build -DWITH_RIPEMD160=ON -DBUILD_TESTS=ON -DOPENSSL_ROOT_DIR=$OSSL_ROOT) && \
+    "cd $AG_CONTAINER_ROOT && test -f $LMS_ORACLE_ROOT/bin/openssl && \
+     cmake -S . -B build -DWITH_RIPEMD160=ON -DBUILD_TESTS=ON -DOPENSSL_ROOT_DIR=$OSSL_ROOT -DLMS_ORACLE_ROOT=$LMS_ORACLE_ROOT && \
      LD_LIBRARY_PATH=$OSSL_LIB cmake --build build -j\$(nproc) && cd build && LD_LIBRARY_PATH=$OSSL_LIB ctest --output-on-failure && \
      cd $AG_CONTAINER_ROOT && \
      ENGINE=./build/src/lib/libsofthsmv3.so; [ -f \"\$ENGINE\" ] || ENGINE=./build/src/lib/libsofthsmv3.dylib; \
@@ -888,7 +894,7 @@ fi
 
 if [[ $RUN_OPENSSL_PROVIDER == 1 ]]; then
   # Coverage harness for the vendored OpenSSL provider (src/vendor/pkcs11-provider)
-  # against BOTH PKCS#11 engines under the real OpenSSL 3.6.3 oracle. Design
+  # against BOTH PKCS#11 engines under the real OpenSSL 3.5.10 build (LMS checked by the test-only 3.6.5). Design
   # record: docs/openssl-provider-coverage-audit-2026-08-25.md (§5/§6);
   # remediation priorities: docs/openssl-provider-remediation-plan-2026-08-25.md.
   # Reuses --cpp's build artifacts (provider .so + C++ engine .so); does NOT
