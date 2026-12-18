@@ -24,7 +24,6 @@ set(SOURCES p11test.cpp
             SignVerifyTests.cpp
             AsymEncryptDecryptTests.cpp
             AsymWrapUnwrapTests.cpp
-            ClassicMcElieceTests.cpp
             BehaviourRingTests.cpp
             AcvpSlhDsaTests.cpp
             AcvpEcKeyVerTests.cpp
@@ -43,6 +42,10 @@ set(SOURCES p11test.cpp
             ../common/log.cpp
             ../common/osmutex.cpp
             )
+# Classic McEliece tests need the Rust-backed engine (WITH_MCELIECE_RUST).
+if(WITH_MCELIECE_RUST)
+    list(APPEND SOURCES ClassicMcElieceTests.cpp)
+endif()
 add_executable(${PROJECT_NAME} ${SOURCES})
 			
 if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")

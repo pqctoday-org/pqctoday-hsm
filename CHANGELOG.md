@@ -10,6 +10,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **The C++ engine now gets Classic McEliece from the Rust implementation instead of liboqs.** The Rust engine already
+  carries all ten parameter sets (`classic-mceliece-multi`); the C++ engine calls that same code through a small C
+  interface (`rust/mceliece-capi`, four functions) built with cargo during the CMake build, so liboqs, its git
+  submodule and its CMake options are gone. Keys, ciphertexts and the PKCS#11 surface are unchanged and all ten sets
+  are kept; the official known-answer vectors still match for all ten (100 of 100) and the two engines still
+  interoperate in both directions. Randomness comes from the engine's OpenSSL DRBG; lengths are checked before any
+  memory is touched and failures zeroise their outputs. A Rust toolchain is now needed to build the native C++ engine;
+  `-DWITH_MCELIECE_RUST=OFF` builds it without Classic McEliece (the two mechanisms are then not advertised). The
+  WebAssembly C++ build is always without it, and now also leaves the two mechanisms out of its list instead of
+  listing them with nothing behind them. The `oqs` test-only checker in the Rust unit tests stays, labelled as such.
 - **The engines now build on OpenSSL 3.5.10 (the long-term-support line) instead of 3.6.3.** OpenSSL 3.6 reached
   end of life on 2026-11-01 and no longer gets security fixes; 3.5 is supported until April 2030 and has every
   post-quantum algorithm the engines use (ML-KEM, ML-DSA, SLH-DSA, the ML-KEM hybrid TLS groups, KMAC, AES-GCM-SIV).

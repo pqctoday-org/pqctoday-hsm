@@ -28,11 +28,12 @@
  OSSLClassicMcEliece.h
 
  Classic McEliece (BSI TR-02102-1 §2.4.2) key encapsulation mechanism
- implementation, backed by liboqs's C API directly — the "OSSL" prefix is
+ implementation, backed by the pure-Rust classic-mceliece-multi crate through
+ a small C ABI (rust/mceliece-capi, pqc_mceliece.h) — the "OSSL" prefix is
  kept for file-pattern consistency (see OSSLClassicMcEliecePublicKey.h),
  but this is a documented, deliberate exception to the engine's EVP-only
- rule (implementation plan decision D-2): `oqs-provider` dropped Classic
- McEliece in 0.8.0+, so no OpenSSL-EVP route exists for it at all.
+ rule: `oqs-provider` dropped Classic McEliece in 0.8.0+, so no OpenSSL-EVP
+ route exists for it at all. (Until 2026-12-18 the backend was liboqs.)
 
  Provides key-pair generation, encapsulation, and decapsulation for all 10
  parameter sets. Sign/verify and encrypt/decrypt are not applicable, same
@@ -79,9 +80,9 @@ public:
 	virtual PrivateKey* newPrivateKey();
 	virtual AsymmetricParameters* newParameters();
 
-	// Map a CKP_CLASSIC_MCELIECE_* value to liboqs's own algorithm name
-	// string (OQS_KEM_alg_classic_mceliece_*), or NULL if unrecognised.
-	static const char* paramSetToOqsName(CK_ULONG ps);
+	// Map a CKP_CLASSIC_MCELIECE_* value to the parameter-set id of the Rust C
+	// ABI (0..9, see pqc_mceliece.h), or -1 if unrecognised.
+	static int paramSetToCapiId(CK_ULONG ps);
 
 	// ─── Not applicable to Classic McEliece ─────────────────────────────────
 
