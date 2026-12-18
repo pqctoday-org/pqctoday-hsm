@@ -4,7 +4,8 @@
  *
  * Copyright (C) secunet Security Networks AG
  *
- * Modified by PQC Today, LLC, 2026: ML-KEM key exchange and ML-DSA/SLH-DSA/EdDSA registration; MODP not advertised.
+ * Modified by PQC Today, LLC, 2026: ML-KEM key exchange; SLH-DSA and EdDSA
+ * registration; MODP not advertised.
  *
  * This program is free software; you can redistribute it and/or modify it
  * under the terms of the GNU General Public License as published by the
@@ -93,8 +94,8 @@ static void token_event_cb(private_pkcs11_plugin_t *this, pkcs11_library_t *p11,
 			{
 				this->mutex->lock(this->mutex);
 				this->creds->insert_last(this->creds, creds);
-				this->mutex->unlock(this->mutex);
 				lib->credmgr->add_set(lib->credmgr, &creds->set);
+				this->mutex->unlock(this->mutex);
 			}
 		}
 	}
@@ -199,37 +200,14 @@ METHOD(plugin_t, get_features, int,
 			PLUGIN_PROVIDE(HASHER, HASH_SHA512),
 	};
 	/*
-	 * MODP (classical) Diffie-Hellman is intentionally NOT registered
-	 * here (no f_dh array/PLUGIN_PROVIDE(KE, MODP_*) block).
-	 *
-	 * pkcs11_dh_create()/create_modp() (pkcs11_dh.c) still implements the
-	 * CKM_DH_PKCS_KEY_PAIR_GEN/CKM_DH_PKCS_DERIVE path and would work
-	 * correctly against any PKCS#11 v3.2 token that actually supports
-	 * those mechanisms. But this plugin fork's only documented, tested
-	 * target — softhsmv3 (see README.md and
-	 * docs/softhsmv3opsguide.md §4) — implements ZERO CKM_DH_PKCS*
-	 * mechanisms (confirmed: `grep CKM_DH_PKCS src/lib/SoftHSM_slots.cpp`
-	 * returns nothing). Previously this plugin still advertised
-	 * MODP_2048_BIT et al. via PLUGIN_PROVIDE, so strongSwan would
-	 * consider them selectable for KE negotiation; pkcs11_dh.c's
-	 * find_token() (line ~312) would then never find a token exposing
-	 * the derive mechanism and pkcs11_dh_create() would return NULL —
-	 * a "registered but always fails at runtime" trap, not a genuine
-	 * missing-feature gap.
-	 *
-	 * We deregister at compile time rather than adding a runtime
-	 * mechanism probe here because, per this module's README/ops-guide,
-	 * there is no other-token deployment target for this fork today —
-	 * every documented and tested configuration points at softhsmv3.
-	 * If this plugin is ever deployed against a DIFFERENT PKCS#11 token
-	 * that DOES implement CKM_DH_PKCS*, reintroduce an f_dh block here,
-	 * ideally gated on a real runtime mechanism probe across the
-	 * configured token(s) (mirroring find_token()'s own enumeration)
-	 * rather than an unconditional PLUGIN_PROVIDE, so a mixed
-	 * softhsmv3-plus-other-token deployment doesn't regress the
-	 * softhsmv3 side back into this same trap. See
-	 * docs/remediation-plan-provider-wrapper-coverage-gaps-2026-08-31.md
-	 * §4.2 for the full analysis.
+	 * MODP (classical) Diffie-Hellman is intentionally NOT registered here
+	 * (no f_dh array). pkcs11_dh.c still implements the CKM_DH_PKCS_* path,
+	 * but this fork's only documented, tested token, softhsmv3, implements no
+	 * CKM_DH_PKCS* mechanism, so advertising MODP_* would be a "registered but
+	 * always fails at runtime" trap. If the plugin is ever deployed against a
+	 * token that does implement them, reintroduce an f_dh block gated on a
+	 * runtime mechanism probe (see
+	 * docs/remediation-plan-provider-wrapper-coverage-gaps-2026-08-31.md §4.2).
 	 */
 	static plugin_feature_t f_ecdh[] = {
 		PLUGIN_REGISTER(KE, pkcs11_dh_create),
@@ -240,10 +218,14 @@ METHOD(plugin_t, get_features, int,
 			PLUGIN_PROVIDE(KE, ECP_521_BIT),
 	};
 	static plugin_feature_t f_pqc[] = {
+		/* ML-KEM (FIPS 203) key exchange through C_EncapsulateKey/C_DecapsulateKey,
+		 * not provided by upstream's pkcs11 plugin */
 		PLUGIN_REGISTER(KE, pkcs11_kem_create),
 			PLUGIN_PROVIDE(KE, ML_KEM_512),
 			PLUGIN_PROVIDE(KE, ML_KEM_768),
 			PLUGIN_PROVIDE(KE, ML_KEM_1024),
+		/* token-resident ML-DSA, SLH-DSA and EdDSA keys; upstream registers the
+		 * generic KEY_ANY private key and the ML-DSA public key loader only */
 		PLUGIN_REGISTER(PRIVKEY, pkcs11_private_key_connect, FALSE),
 			PLUGIN_PROVIDE(PRIVKEY, KEY_ML_DSA_44),
 			PLUGIN_PROVIDE(PRIVKEY, KEY_ML_DSA_65),
@@ -262,9 +244,6 @@ METHOD(plugin_t, get_features, int,
 			PLUGIN_PROVIDE(PRIVKEY, KEY_ED25519),
 			PLUGIN_PROVIDE(PRIVKEY_SIGN, SIGN_ED25519),
 		PLUGIN_REGISTER(PUBKEY, pkcs11_public_key_load, TRUE),
-			PLUGIN_PROVIDE(PUBKEY, KEY_ML_DSA_44),
-			PLUGIN_PROVIDE(PUBKEY, KEY_ML_DSA_65),
-			PLUGIN_PROVIDE(PUBKEY, KEY_ML_DSA_87),
 			PLUGIN_PROVIDE(PUBKEY_VERIFY, SIGN_ML_DSA_44),
 			PLUGIN_PROVIDE(PUBKEY_VERIFY, SIGN_ML_DSA_65),
 			PLUGIN_PROVIDE(PUBKEY_VERIFY, SIGN_ML_DSA_87),
@@ -290,8 +269,12 @@ METHOD(plugin_t, get_features, int,
 	};
 	static plugin_feature_t f_pubkey[] = {
 		PLUGIN_REGISTER(PUBKEY, pkcs11_public_key_load, TRUE),
+			PLUGIN_PROVIDE(PUBKEY, KEY_ANY),
 			PLUGIN_PROVIDE(PUBKEY, KEY_RSA),
 			PLUGIN_PROVIDE(PUBKEY, KEY_ECDSA),
+			PLUGIN_PROVIDE(PUBKEY, KEY_ML_DSA_44),
+			PLUGIN_PROVIDE(PUBKEY, KEY_ML_DSA_65),
+			PLUGIN_PROVIDE(PUBKEY, KEY_ML_DSA_87),
 	};
 	static plugin_feature_t f_manager[] = {
 		PLUGIN_CALLBACK((plugin_feature_callback_t)handle_certs, NULL),
@@ -300,7 +283,8 @@ METHOD(plugin_t, get_features, int,
 	};
 	static plugin_feature_t f[countof(f_hash) + countof(f_rng) +
 							  countof(f_ecdh) + countof(f_privkey) +
-							  countof(f_pubkey) + countof(f_manager) + countof(f_pqc)] = {};
+							  countof(f_pubkey) + countof(f_manager) +
+							  countof(f_pqc)] = {};
 	static int count = 0;
 
 	if (!count)
@@ -313,8 +297,7 @@ METHOD(plugin_t, get_features, int,
 		if (lib->settings->get_bool(lib->settings,
 								"%s.plugins.pkcs11.use_pubkey", FALSE, lib->ns))
 		{
-			plugin_features_add(f, f_pubkey, countof(f_pubkey) - (use_ecc ? 0 : 1),
-								&count);
+			plugin_features_add(f, f_pubkey, countof(f_pubkey), &count);
 		}
 		if (lib->settings->get_bool(lib->settings,
 								"%s.plugins.pkcs11.use_hasher", FALSE, lib->ns))
@@ -329,9 +312,7 @@ METHOD(plugin_t, get_features, int,
 		if (lib->settings->get_bool(lib->settings,
 								"%s.plugins.pkcs11.use_dh", FALSE, lib->ns))
 		{
-			/* No f_dh (MODP) here — see the comment above f_ecdh's
-			 * declaration for why MODP DH is intentionally not
-			 * registered against this engine. */
+			/* no f_dh (MODP), see the comment above f_ecdh */
 			if (use_ecc)
 			{
 				plugin_features_add(f, f_ecdh, countof(f_ecdh), &count);

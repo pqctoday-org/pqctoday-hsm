@@ -1,0 +1,347 @@
+# strongSwan 6.2.0: SLH-DSA (FIPS 205) core support — SLH-DSA-SHA2-128s/192s/256s only.
+#
+# This is all the core support that strongSwan 6.2.0 still lacks for the PQC Today
+# engine. ML-DSA (FIPS 204), including OIDs, SPKI/PKCS#8 handling, auth_cfg tokens and
+# the pkcs11 plugin, is native in 6.2.0, so the old strongswan-6.0.5-pqc.patch and its
+# supplement are dropped. SLH-DSA key types are appended after the last composite
+# ML-DSA key type (KEY_SLH_DSA_SHA2_* = 27..29; 9..26 are RFC 10073 composites in 6.2.0).
+# Adds: OIDs 2.16.840.1.101.3.4.3.20..31 (only the three -s SHA2 ones get symbols),
+# key/scheme enums and name tables, oid<->type<->scheme maps, public key sizes
+# (32/48/64 bytes), auth_cfg identity schemes, HASH_IDENTITY mapping, and the
+# pem/pkcs1/pkcs8 feature and builder entries. Signing/verifying is done by the pkcs11
+# plugin (strongswan-pkcs11/), there is no software SLH-DSA.
+#
+# Apply to pristine strongswan-6.2.0:  patch -p1 < strongswan-6.2.0-pqc.patch
+# Generated from scripts' sibling tool, see docs/strongswan-6.2.0-port-notes.md.
+#
+diff --git a/src/libstrongswan/asn1/asn1.c b/src/libstrongswan/asn1/asn1.c
+index 2dad613..ec8fb43 100644
+--- a/src/libstrongswan/asn1/asn1.c
++++ b/src/libstrongswan/asn1/asn1.c
+@@ -61,6 +61,9 @@ chunk_t asn1_algorithmIdentifier(int oid)
+ 		case OID_ML_DSA_44:
+ 		case OID_ML_DSA_65:
+ 		case OID_ML_DSA_87:
++		case OID_SLH_DSA_SHA2_128S:
++		case OID_SLH_DSA_SHA2_192S:
++		case OID_SLH_DSA_SHA2_256S:
+ 		case OID_MLDSA44_RSA2048_PSS_SHA256:
+ 		case OID_MLDSA44_RSA2048_PKCS15_SHA256:
+ 		case OID_MLDSA44_ED25519_SHA512:
+diff --git a/src/libstrongswan/asn1/oid.txt b/src/libstrongswan/asn1/oid.txt
+index bda0681..f069a63 100644
+--- a/src/libstrongswan/asn1/oid.txt
++++ b/src/libstrongswan/asn1/oid.txt
+@@ -473,6 +473,18 @@
+                 0x11         "id-ml-dsa-44"						OID_ML_DSA_44
+                 0x12         "id-ml-dsa-65"						OID_ML_DSA_65
+                 0x13         "id-ml-dsa-87"						OID_ML_DSA_87
++                0x14         "id-slh-dsa-sha2-128s"				OID_SLH_DSA_SHA2_128S
++                0x15         "id-slh-dsa-sha2-128f"
++                0x16         "id-slh-dsa-sha2-192s"				OID_SLH_DSA_SHA2_192S
++                0x17         "id-slh-dsa-sha2-192f"
++                0x18         "id-slh-dsa-sha2-256s"				OID_SLH_DSA_SHA2_256S
++                0x19         "id-slh-dsa-sha2-256f"
++                0x1a         "id-slh-dsa-shake-128s"
++                0x1b         "id-slh-dsa-shake-128f"
++                0x1c         "id-slh-dsa-shake-192s"
++                0x1d         "id-slh-dsa-shake-192f"
++                0x1e         "id-slh-dsa-shake-256s"
++                0x1f         "id-slh-dsa-shake-256f"
+                 0x20         "id-hash-ml-dsa-44-with-sha512"
+                 0x21         "id-hash-ml-dsa-65-with-sha512"
+                 0x22         "id-hash-ml-dsa-87-with-sha512"
+diff --git a/src/libstrongswan/credentials/auth_cfg.c b/src/libstrongswan/credentials/auth_cfg.c
+index 139e7d4..ab52b0c 100644
+--- a/src/libstrongswan/credentials/auth_cfg.c
++++ b/src/libstrongswan/credentials/auth_cfg.c
+@@ -726,6 +726,9 @@ METHOD(auth_cfg_t, add_pubkey_constraints, void,
+ 			{ "identity",	SIGN_MLDSA87_RSA3072_PSS,		KEY_MLDSA87_RSA3072_PSS,	},
+ 			{ "identity",	SIGN_MLDSA87_RSA4096_PSS,		KEY_MLDSA87_RSA4096_PSS,	},
+ 			{ "identity",	SIGN_MLDSA87_ECDSA_P521,		KEY_MLDSA87_ECDSA_P521,		},
++			{ "identity",	SIGN_SLH_DSA_SHA2_128S,			KEY_SLH_DSA_SHA2_128S, },
++			{ "identity",	SIGN_SLH_DSA_SHA2_192S,			KEY_SLH_DSA_SHA2_192S, },
++			{ "identity",	SIGN_SLH_DSA_SHA2_256S,			KEY_SLH_DSA_SHA2_256S, },
+ 		};
+ 
+ 		if (expected_strength != AUTH_RULE_MAX)
+diff --git a/src/libstrongswan/credentials/keys/public_key.c b/src/libstrongswan/credentials/keys/public_key.c
+index 5a42051..1e2fca8 100644
+--- a/src/libstrongswan/credentials/keys/public_key.c
++++ b/src/libstrongswan/credentials/keys/public_key.c
+@@ -23,7 +23,7 @@
+ #include "public_key.h"
+ #include "signature_params.h"
+ 
+-ENUM(key_type_names, KEY_ANY, KEY_MLDSA87_ECDSA_P521,
++ENUM(key_type_names, KEY_ANY, KEY_SLH_DSA_SHA2_256S,
+ 	"ANY",
+ 	"RSA",
+ 	"ECDSA",
+@@ -51,9 +51,12 @@ ENUM(key_type_names, KEY_ANY, KEY_MLDSA87_ECDSA_P521,
+ 	"MLDSA87_RSA3072_PSS",
+ 	"MLDSA87_RSA4096_PSS",
+ 	"MLDSA87_ECDSA_P521",
++	"SLH_DSA_SHA2_128S",
++	"SLH_DSA_SHA2_192S",
++	"SLH_DSA_SHA2_256S",
+ );
+ 
+-ENUM(signature_scheme_names, SIGN_UNKNOWN, SIGN_MLDSA87_ECDSA_P521,
++ENUM(signature_scheme_names, SIGN_UNKNOWN, SIGN_SLH_DSA_SHA2_256S,
+ 	"UNKNOWN",
+ 	"RSA_EMSA_PKCS1_NULL",
+ 	"RSA_EMSA_PKCS1_MD5",
+@@ -278,6 +281,12 @@ int key_type_to_oid(key_type_t type)
+ 			return OID_MLDSA87_RSA4096_PSS_SHA512;
+ 		case KEY_MLDSA87_ECDSA_P521:
+ 			return OID_MLDSA87_ECDSA_P521_SHA512;
++		case KEY_SLH_DSA_SHA2_128S:
++			return OID_SLH_DSA_SHA2_128S;
++		case KEY_SLH_DSA_SHA2_192S:
++			return OID_SLH_DSA_SHA2_192S;
++		case KEY_SLH_DSA_SHA2_256S:
++			return OID_SLH_DSA_SHA2_256S;
+ 		default:
+ 			return OID_UNKNOWN;
+ 	}
+@@ -342,6 +351,12 @@ key_type_t key_type_from_oid(int oid)
+ 			return KEY_MLDSA87_RSA4096_PSS;
+ 		case OID_MLDSA87_ECDSA_P521_SHA512:
+ 			return KEY_MLDSA87_ECDSA_P521;
++		case OID_SLH_DSA_SHA2_128S:
++			return KEY_SLH_DSA_SHA2_128S;
++		case OID_SLH_DSA_SHA2_192S:
++			return KEY_SLH_DSA_SHA2_192S;
++		case OID_SLH_DSA_SHA2_256S:
++			return KEY_SLH_DSA_SHA2_256S;
+ 		default:
+ 			return KEY_ANY;
+ 	}
+@@ -405,6 +420,12 @@ static struct {
+ 	{ "mldsa44",				KEY_ML_DSA_44,				},
+ 	{ "mldsa65",				KEY_ML_DSA_65,				},
+ 	{ "mldsa87",				KEY_ML_DSA_87,				},
++	{ "SLH_DSA_SHA2_128S",	KEY_SLH_DSA_SHA2_128S,	},
++	{ "SLH_DSA_SHA2_192S",	KEY_SLH_DSA_SHA2_192S,	},
++	{ "SLH_DSA_SHA2_256S",	KEY_SLH_DSA_SHA2_256S,	},
++	{ "slhdsa128s",			KEY_SLH_DSA_SHA2_128S,	},
++	{ "slhdsa192s",			KEY_SLH_DSA_SHA2_192S,	},
++	{ "slhdsa256s",			KEY_SLH_DSA_SHA2_256S,	},
+ };
+ 
+ /*
+@@ -523,6 +544,12 @@ signature_scheme_t signature_scheme_from_oid(int oid)
+ 			return SIGN_MLDSA87_RSA4096_PSS;
+ 		case OID_MLDSA87_ECDSA_P521_SHA512:
+ 			return SIGN_MLDSA87_ECDSA_P521;
++		case OID_SLH_DSA_SHA2_128S:
++			return SIGN_SLH_DSA_SHA2_128S;
++		case OID_SLH_DSA_SHA2_192S:
++			return SIGN_SLH_DSA_SHA2_192S;
++		case OID_SLH_DSA_SHA2_256S:
++			return SIGN_SLH_DSA_SHA2_256S;
+ 	}
+ 	return SIGN_UNKNOWN;
+ }
+@@ -617,6 +644,12 @@ int signature_scheme_to_oid(signature_scheme_t scheme)
+ 			return OID_MLDSA87_RSA4096_PSS_SHA512;
+ 		case SIGN_MLDSA87_ECDSA_P521:
+ 			return OID_MLDSA87_ECDSA_P521_SHA512;
++		case SIGN_SLH_DSA_SHA2_128S:
++			return OID_SLH_DSA_SHA2_128S;
++		case SIGN_SLH_DSA_SHA2_192S:
++			return OID_SLH_DSA_SHA2_192S;
++		case SIGN_SLH_DSA_SHA2_256S:
++			return OID_SLH_DSA_SHA2_256S;
+ 	}
+ 	return OID_UNKNOWN;
+ }
+@@ -676,6 +709,9 @@ static struct {
+ 	{ KEY_MLDSA87_RSA3072_PSS,    0, { .scheme = SIGN_MLDSA87_RSA3072_PSS }},
+ 	{ KEY_MLDSA87_RSA4096_PSS,    0, { .scheme = SIGN_MLDSA87_RSA4096_PSS }},
+ 	{ KEY_MLDSA87_ECDSA_P521,     0, { .scheme = SIGN_MLDSA87_ECDSA_P521 }},
++	{ KEY_SLH_DSA_SHA2_128S, 0, { .scheme = SIGN_SLH_DSA_SHA2_128S }},
++	{ KEY_SLH_DSA_SHA2_192S, 0, { .scheme = SIGN_SLH_DSA_SHA2_192S }},
++	{ KEY_SLH_DSA_SHA2_256S, 0, { .scheme = SIGN_SLH_DSA_SHA2_256S }},
+ };
+ 
+ /**
+@@ -896,6 +932,12 @@ key_type_t key_type_from_signature_scheme(signature_scheme_t scheme)
+ 			return KEY_MLDSA87_RSA4096_PSS;
+ 		case SIGN_MLDSA87_ECDSA_P521:
+ 			return KEY_MLDSA87_ECDSA_P521;
++		case SIGN_SLH_DSA_SHA2_128S:
++			return KEY_SLH_DSA_SHA2_128S;
++		case SIGN_SLH_DSA_SHA2_192S:
++			return KEY_SLH_DSA_SHA2_192S;
++		case SIGN_SLH_DSA_SHA2_256S:
++			return KEY_SLH_DSA_SHA2_256S;
+ 	}
+ 	return KEY_ANY;
+ }
+@@ -953,6 +995,12 @@ int get_public_key_size(key_type_t type)
+ 			return 3118;
+ 		case KEY_MLDSA87_ECDSA_P521:
+ 			return 2725;
++		case KEY_SLH_DSA_SHA2_128S:
++			return   32;
++		case KEY_SLH_DSA_SHA2_192S:
++			return   48;
++		case KEY_SLH_DSA_SHA2_256S:
++			return   64;
+ 		default:
+ 			return 0;
+ 	}
+diff --git a/src/libstrongswan/credentials/keys/public_key.h b/src/libstrongswan/credentials/keys/public_key.h
+index 9d7f28f..7eb5c24 100644
+--- a/src/libstrongswan/credentials/keys/public_key.h
++++ b/src/libstrongswan/credentials/keys/public_key.h
+@@ -90,6 +90,12 @@ enum key_type_t {
+ 	KEY_MLDSA87_RSA4096_PSS    = 25,
+ 	/** Composite ML-DSA-87 and ECDSA-P521 as in RFC 10073 */
+ 	KEY_MLDSA87_ECDSA_P521     = 26,
++	/** SLH-DSA-SHA2-128s as in FIPS 205 */
++	KEY_SLH_DSA_SHA2_128S      = 27,
++	/** SLH-DSA-SHA2-192s as in FIPS 205 */
++	KEY_SLH_DSA_SHA2_192S      = 28,
++	/** SLH-DSA-SHA2-256s as in FIPS 205 */
++	KEY_SLH_DSA_SHA2_256S      = 29,
+ };
+ 
+ /**
+@@ -193,6 +199,12 @@ enum signature_scheme_t {
+ 	SIGN_MLDSA87_RSA4096_PSS,
+ 	/** Composite ML-DSA-87 and ECDSA-P521 as in RFC 10073             */
+ 	SIGN_MLDSA87_ECDSA_P521,
++	/** Pure SLH-DSA-SHA2-128s as in FIPS 205                          */
++	SIGN_SLH_DSA_SHA2_128S,
++	/** Pure SLH-DSA-SHA2-192s as in FIPS 205                          */
++	SIGN_SLH_DSA_SHA2_192S,
++	/** Pure SLH-DSA-SHA2-256s as in FIPS 205                          */
++	SIGN_SLH_DSA_SHA2_256S,
+ };
+ 
+ /**
+diff --git a/src/libstrongswan/crypto/hashers/hasher.c b/src/libstrongswan/crypto/hashers/hasher.c
+index 1ebce36..ddc2ad9 100644
+--- a/src/libstrongswan/crypto/hashers/hasher.c
++++ b/src/libstrongswan/crypto/hashers/hasher.c
+@@ -499,6 +499,12 @@ int hasher_signature_algorithm_to_oid(hash_algorithm_t alg, key_type_t key)
+ 				return OID_MLDSA87_RSA4096_PSS_SHA512;
+ 			case KEY_MLDSA87_ECDSA_P521:
+ 				return OID_MLDSA87_ECDSA_P521_SHA512;
++			case KEY_SLH_DSA_SHA2_128S:
++				return OID_SLH_DSA_SHA2_128S;
++			case KEY_SLH_DSA_SHA2_192S:
++				return OID_SLH_DSA_SHA2_192S;
++			case KEY_SLH_DSA_SHA2_256S:
++				return OID_SLH_DSA_SHA2_256S;
+ 			default:
+ 				break;
+ 		}
+@@ -548,6 +554,9 @@ hash_algorithm_t hasher_from_signature_scheme(signature_scheme_t scheme,
+ 		case SIGN_MLDSA87_RSA3072_PSS:
+ 		case SIGN_MLDSA87_RSA4096_PSS:
+ 		case SIGN_MLDSA87_ECDSA_P521:
++		case SIGN_SLH_DSA_SHA2_128S:
++		case SIGN_SLH_DSA_SHA2_192S:
++		case SIGN_SLH_DSA_SHA2_256S:
+ 			return HASH_IDENTITY;
+ 		case SIGN_RSA_EMSA_PKCS1_MD5:
+ 			return HASH_MD5;
+diff --git a/src/libstrongswan/plugins/pem/pem_plugin.c b/src/libstrongswan/plugins/pem/pem_plugin.c
+index 5346d69..748a2bd 100644
+--- a/src/libstrongswan/plugins/pem/pem_plugin.c
++++ b/src/libstrongswan/plugins/pem/pem_plugin.c
+@@ -77,6 +77,15 @@ METHOD(plugin_t, get_features, int,
+ 		PLUGIN_REGISTER(PRIVKEY, pem_private_key_load, FALSE),
+ 			PLUGIN_PROVIDE(PRIVKEY, KEY_ML_DSA_87),
+ 				PLUGIN_DEPENDS(PRIVKEY, KEY_ML_DSA_87),
++		PLUGIN_REGISTER(PRIVKEY, pem_private_key_load, FALSE),
++			PLUGIN_PROVIDE(PRIVKEY, KEY_SLH_DSA_SHA2_128S),
++				PLUGIN_DEPENDS(PRIVKEY, KEY_SLH_DSA_SHA2_128S),
++		PLUGIN_REGISTER(PRIVKEY, pem_private_key_load, FALSE),
++			PLUGIN_PROVIDE(PRIVKEY, KEY_SLH_DSA_SHA2_192S),
++				PLUGIN_DEPENDS(PRIVKEY, KEY_SLH_DSA_SHA2_192S),
++		PLUGIN_REGISTER(PRIVKEY, pem_private_key_load, FALSE),
++			PLUGIN_PROVIDE(PRIVKEY, KEY_SLH_DSA_SHA2_256S),
++				PLUGIN_DEPENDS(PRIVKEY, KEY_SLH_DSA_SHA2_256S),
+ 
+ 		/* public key PEM decoding */
+ 		PLUGIN_REGISTER(PUBKEY, pem_public_key_load, FALSE),
+@@ -106,6 +115,15 @@ METHOD(plugin_t, get_features, int,
+ 		PLUGIN_REGISTER(PUBKEY, pem_public_key_load, FALSE),
+ 			PLUGIN_PROVIDE(PUBKEY, KEY_ML_DSA_87),
+ 				PLUGIN_DEPENDS(PUBKEY, KEY_ML_DSA_87),
++		PLUGIN_REGISTER(PUBKEY, pem_public_key_load, FALSE),
++			PLUGIN_PROVIDE(PUBKEY, KEY_SLH_DSA_SHA2_128S),
++				PLUGIN_DEPENDS(PUBKEY, KEY_SLH_DSA_SHA2_128S),
++		PLUGIN_REGISTER(PUBKEY, pem_public_key_load, FALSE),
++			PLUGIN_PROVIDE(PUBKEY, KEY_SLH_DSA_SHA2_192S),
++				PLUGIN_DEPENDS(PUBKEY, KEY_SLH_DSA_SHA2_192S),
++		PLUGIN_REGISTER(PUBKEY, pem_public_key_load, FALSE),
++			PLUGIN_PROVIDE(PUBKEY, KEY_SLH_DSA_SHA2_256S),
++				PLUGIN_DEPENDS(PUBKEY, KEY_SLH_DSA_SHA2_256S),
+ 
+ 		/* certificate PEM decoding */
+ 		PLUGIN_REGISTER(CERT_DECODE, pem_certificate_load, FALSE),
+diff --git a/src/libstrongswan/plugins/pkcs1/pkcs1_builder.c b/src/libstrongswan/plugins/pkcs1/pkcs1_builder.c
+index 90231f0..3dfdf19 100644
+--- a/src/libstrongswan/plugins/pkcs1/pkcs1_builder.c
++++ b/src/libstrongswan/plugins/pkcs1/pkcs1_builder.c
+@@ -66,6 +66,9 @@ static public_key_t *parse_public_key(chunk_t blob)
+ 		case KEY_MLDSA87_RSA3072_PSS:
+ 		case KEY_MLDSA87_RSA4096_PSS:
+ 		case KEY_MLDSA87_ECDSA_P521:
++		case KEY_SLH_DSA_SHA2_128S:
++		case KEY_SLH_DSA_SHA2_192S:
++		case KEY_SLH_DSA_SHA2_256S:
+ 			return lib->creds->create(lib->creds, CRED_PUBLIC_KEY, type,
+ 								BUILD_BLOB, pubkey, BUILD_END);
+ 		default:
+diff --git a/src/libstrongswan/plugins/pkcs1/pkcs1_plugin.c b/src/libstrongswan/plugins/pkcs1/pkcs1_plugin.c
+index 4e2e303..2d4527b 100644
+--- a/src/libstrongswan/plugins/pkcs1/pkcs1_plugin.c
++++ b/src/libstrongswan/plugins/pkcs1/pkcs1_plugin.c
+@@ -79,6 +79,9 @@ METHOD(plugin_t, get_features, int,
+ 				PLUGIN_SDEPEND(PUBKEY, KEY_MLDSA87_RSA3072_PSS),
+ 				PLUGIN_SDEPEND(PUBKEY, KEY_MLDSA87_RSA4096_PSS),
+ 				PLUGIN_SDEPEND(PUBKEY, KEY_MLDSA87_ECDSA_P521),
++				PLUGIN_SDEPEND(PUBKEY, KEY_SLH_DSA_SHA2_128S),
++				PLUGIN_SDEPEND(PUBKEY, KEY_SLH_DSA_SHA2_192S),
++				PLUGIN_SDEPEND(PUBKEY, KEY_SLH_DSA_SHA2_256S),
+ 		PLUGIN_REGISTER(PUBKEY, pkcs1_public_key_load, FALSE),
+ 			PLUGIN_PROVIDE(PUBKEY, KEY_RSA),
+ 	};
+diff --git a/src/libstrongswan/plugins/pkcs8/pkcs8_builder.c b/src/libstrongswan/plugins/pkcs8/pkcs8_builder.c
+index 6dd077b..e7de5d7 100644
+--- a/src/libstrongswan/plugins/pkcs8/pkcs8_builder.c
++++ b/src/libstrongswan/plugins/pkcs8/pkcs8_builder.c
+@@ -111,6 +111,9 @@ static private_key_t *parse_private_key(chunk_t blob)
+ 					case OID_MLDSA87_RSA3072_PSS_SHA512:
+ 					case OID_MLDSA87_RSA4096_PSS_SHA512:
+ 					case OID_MLDSA87_ECDSA_P521_SHA512:
++					case OID_SLH_DSA_SHA2_128S:
++					case OID_SLH_DSA_SHA2_192S:
++					case OID_SLH_DSA_SHA2_256S:
+ 						type = key_type_from_oid(oid);
+ 						part = BUILD_BLOB;
+ 						break;
+diff --git a/src/libstrongswan/plugins/pkcs8/pkcs8_plugin.c b/src/libstrongswan/plugins/pkcs8/pkcs8_plugin.c
+index 60bbd88..3ab9c28 100644
+--- a/src/libstrongswan/plugins/pkcs8/pkcs8_plugin.c
++++ b/src/libstrongswan/plugins/pkcs8/pkcs8_plugin.c
+@@ -60,6 +60,12 @@ METHOD(plugin_t, get_features, int,
+ 				PLUGIN_DEPENDS(PRIVKEY, KEY_ML_DSA_65),
+ 			PLUGIN_PROVIDE(PRIVKEY, KEY_ML_DSA_87),
+ 				PLUGIN_DEPENDS(PRIVKEY, KEY_ML_DSA_87),
++			PLUGIN_PROVIDE(PRIVKEY, KEY_SLH_DSA_SHA2_128S),
++				PLUGIN_DEPENDS(PRIVKEY, KEY_SLH_DSA_SHA2_128S),
++			PLUGIN_PROVIDE(PRIVKEY, KEY_SLH_DSA_SHA2_192S),
++				PLUGIN_DEPENDS(PRIVKEY, KEY_SLH_DSA_SHA2_192S),
++			PLUGIN_PROVIDE(PRIVKEY, KEY_SLH_DSA_SHA2_256S),
++				PLUGIN_DEPENDS(PRIVKEY, KEY_SLH_DSA_SHA2_256S),
+ 	};
+ 	*features = f;
+ 	return countof(f);

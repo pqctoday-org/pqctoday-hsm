@@ -84,13 +84,13 @@
     },
     "strongswan": {
       "name": "strongSwan",
-      "version": "6.0.5",
+      "version": "6.2.0",
       "license": "GPL-2.0-or-later (with strongSwan's OpenSSL linking exception)",
       "copyright": ["The strongSwan authors and secunet Security Networks AG, see the headers of the source files"],
-      "source": "https://download.strongswan.org/strongswan-6.0.5.tar.bz2 (SHA-256 437460893655d6cfbc2def79d2da548cb5175b865520c507201ab2ec2e7895d9)",
-      "modified": "PQC Today, LLC patches: strongswan-6.0.5-pqc.patch, strongswan-6.0.5-wasm.patch, the strongswan-pkcs11/ plugin and strongswan-wasm-shims/, applied by scripts/build-strongswan-wasm.sh",
-      "sourceOffer": "Complete corresponding source: the strongSwan 6.0.5 tarball above plus {repo}/tree/{commit} (patches, plugin, shims and build script). It stays available there, and on request from PQC Today, LLC, for at least three years after this bundle is published.",
-      "licenseFiles": ["strongswan-pkcs11/COPYING", "engines/notices/texts/strongswan-6.0.5/LICENSE", "strongswan-pkcs11/NOTICE"]
+      "source": "https://download.strongswan.org/strongswan-6.2.0.tar.bz2 (SHA-256 d67e527b9d5c4293e5f018e58736e2617f51a2c1761665ca1b6ff34cf3a0421c)",
+      "modified": "PQC Today, LLC patches: strongswan-6.2.0-pqc.patch, strongswan-6.2.0-wasm.patch, the strongswan-pkcs11/ plugin and strongswan-wasm-shims/, applied by scripts/build-strongswan-wasm.sh",
+      "sourceOffer": "Complete corresponding source: the strongSwan 6.2.0 tarball above plus {repo}/tree/{commit} (patches, plugin, shims and build script). It stays available there, and on request from PQC Today, LLC, for at least three years after this bundle is published.",
+      "licenseFiles": ["strongswan-pkcs11/COPYING", "engines/notices/texts/strongswan-6.2.0/LICENSE", "strongswan-pkcs11/NOTICE"]
     },
     "pkcs11-provider": {
       "name": "pkcs11-provider (OpenSSL 3 provider), PQC Today fork",

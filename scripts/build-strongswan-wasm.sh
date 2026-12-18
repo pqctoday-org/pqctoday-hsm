@@ -1,22 +1,23 @@
 #!/bin/bash
 # build-strongswan-wasm.sh — End-to-end Emscripten WASM build for strongSwan charon.
 #
-# STATUS: VERIFIED (2026-06-12) — produces the working v1 full-daemon build.
-# Output matches the shipped 13 MB strongswan.wasm (same wasm_* export set,
-# "strongSwan 6.0.5" banner, size within ~7%). Verified with emcc 5.0.7.
+# STATUS: PORTED TO strongSwan 6.2.0 (2026-12-18) — see docs/strongswan-6.2.0-port-notes.md
+# for what was built and verified. The 6.0.5 build (2026-06-12, emcc 5.0.7, "strongSwan 6.0.5"
+# banner) was the last verified one; its patch files are still in the repo until
+# this port has a verified build.
 # Capabilities included: RFC 7383 fragmentation default (WASM_FRAGMENTATION=no
-# to opt out), RFC 9370 multi-KE hybrid proposal (mlkem768 + ke1_ecp256),
+# to opt out), RFC 9370 multi-KE hybrid proposal (ecp256 + ke1_mlkem768),
 # Tier A stub kernel for real CHILD_SA negotiation (opt in via WASM_CHILDSA=1).
 # NOTE: the default install target below is pqctoday-hub — when iterating or
 # installing into a worktree, run with SKIP_INSTALL_TO_HUB=1 and copy manually.
 #
 # Pipeline:
-#   1. Fetch upstream strongSwan 6.0.5 tarball (if not cached)
+#   1. Fetch upstream strongSwan 6.2.0 tarball (if not cached, SHA-256 checked)
 #   2. Unpack into /tmp/strongswan-build/
-#   3. Apply strongswan-6.0.5-pqc.patch (core ML-DSA/ML-KEM enum + SPKI plumbing)
+#   3. Apply strongswan-6.2.0-pqc.patch (SLH-DSA core; ML-DSA/ML-KEM are native in 6.2.0)
 #   4. Regenerate ASN.1 OID tables from patched oid.txt
-#   5. Overlay the pqctoday-hsm strongswan-pkcs11 plugin (our adapter)
-#   6. Apply strongswan-6.0.5-wasm.patch (Emscripten/WASM plumbing — targets
+#   5. Overlay the pqctoday-hsm strongswan-pkcs11 plugin (6.2.0 base + our ML-KEM/SLH-DSA/EdDSA)
+#   6. Apply strongswan-6.2.0-wasm.patch (Emscripten/WASM plumbing — targets
 #      both core strongSwan files AND the just-overlaid pkcs11_library.c)
 #   7. Copy strongswan-wasm-shims/*.{c,h} into src/charon/
 #   8. autoreconf → emconfigure → emmake
@@ -56,11 +57,12 @@ HSM_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 HUB="${HUB:-$(cd "$HSM_ROOT/.." && pwd)/pqctoday-hub}"  # sibling checkout (override: HUB=...)
 HUB_WASM_OUT="${HUB_WASM_OUT:-$HUB/public/wasm}"
 BUILD_ROOT="${BUILD_ROOT:-/tmp/strongswan-build}"
-TARBALL="strongswan-6.0.5.tar.bz2"
+TARBALL="strongswan-6.2.0.tar.bz2"
+TARBALL_SHA256="d67e527b9d5c4293e5f018e58736e2617f51a2c1761665ca1b6ff34cf3a0421c"
 TARBALL_URL="https://download.strongswan.org/${TARBALL}"
-SRC_DIR="${BUILD_ROOT}/strongswan-6.0.5"
-PQC_PATCH="${HSM_ROOT}/strongswan-6.0.5-pqc.patch"
-WASM_PATCH="${HSM_ROOT}/strongswan-6.0.5-wasm.patch"
+SRC_DIR="${BUILD_ROOT}/strongswan-6.2.0"
+PQC_PATCH="${HSM_ROOT}/strongswan-6.2.0-pqc.patch"
+WASM_PATCH="${HSM_ROOT}/strongswan-6.2.0-wasm.patch"
 PLUGIN_SRC="${HSM_ROOT}/strongswan-pkcs11"
 SHIMS_SRC="${HSM_ROOT}/strongswan-wasm-shims"
 SOFTHSM_WASM_LIB="${SOFTHSM_WASM_LIB:-${HSM_ROOT}/build-wasm/src/lib/libsofthsmv3-static.a}"
@@ -110,6 +112,8 @@ if [[ "${SKIP_FETCH:-0}" != "1" ]]; then
         echo "[build] Downloading $TARBALL_URL..."
         curl -sSfL -o "$TARBALL" "$TARBALL_URL"
     fi
+    if command -v sha256sum >/dev/null; then got_sha=$(sha256sum "$TARBALL" | cut -d' ' -f1); else got_sha=$(shasum -a 256 "$TARBALL" | cut -d' ' -f1); fi
+    [[ "$got_sha" == "$TARBALL_SHA256" ]] || { echo "[build] ERROR: $TARBALL SHA-256 $got_sha != expected $TARBALL_SHA256" >&2; exit 1; }
     echo "[build] Wiping previous source tree for a clean rebuild..."
     rm -rf "$SRC_DIR"
     echo "[build] Extracting $TARBALL..."
@@ -129,74 +133,15 @@ cd src/libstrongswan/asn1
 perl oid.pl oid.txt oid.h oid.c
 cd "$SRC_DIR"
 
-# 4.5. OID_SECP224R1/384R1/521R1 compat aliases. This 6.0.5 tarball's own
-#      oid.txt names these three curve OIDs OID_SECT224R1/384R1/521R1 (an
-#      upstream naming quirk in this OID arc — several genuinely-secp
-#      curves in this block are prefixed OID_SECT, not OID_SECP; see
-#      oid.txt around "secp224r1"/"secp384r1"/"secp521r1"). The
-#      pqctoday-hsm strongswan-pkcs11 plugin (pkcs11_dh.c,
-#      pkcs11_public_key.c) was written against newer strongSwan
-#      (6.0.6/6.0.7) naming, which uses OID_SECP224R1 etc., so it fails
-#      with "use of undeclared identifier 'OID_SECP224R1'" against this
-#      6.0.5 oid.h unless aliased. Idempotent via grep guard.
-OID_H="src/libstrongswan/asn1/oid.h"
-if ! grep -q "WASM_OID_SECP_COMPAT" "$OID_H"; then
-    cat >> "$OID_H" <<'EOF'
-
-/* WASM_OID_SECP_COMPAT — see build-strongswan-wasm.sh step 4.5. */
-#ifndef OID_SECP224R1
-#define OID_SECP224R1 OID_SECT224R1
-#endif
-#ifndef OID_SECP384R1
-#define OID_SECP384R1 OID_SECT384R1
-#endif
-#ifndef OID_SECP521R1
-#define OID_SECP521R1 OID_SECT521R1
-#endif
-EOF
-    echo "[build]   appended OID_SECP224R1/384R1/521R1 compat aliases to $OID_H"
-else
-    echo "[build]   $OID_H already has OID_SECP compat aliases, skipping"
-fi
-
 # 5. Overlay pqctoday pkcs11 plugin (must happen before the WASM patch
 #    because the WASM patch targets pkcs11_library.c in this tree).
 echo "[build] Overlaying pqctoday pkcs11 plugin from $PLUGIN_SRC..."
 cp -R "$PLUGIN_SRC"/* src/libstrongswan/plugins/pkcs11/
 
-# 5.5. SLH-DSA compat shim for 6.0.5. The shared strongswan-pkcs11/ plugin
-#      gained SLH-DSA support for the 6.0.6/v2 build (KEY_SLH_DSA_* and
-#      SIGN_SLH_DSA_* enums added to libstrongswan core by
-#      strongswan-6.0.6-pqc-slhdsa.patch). The 6.0.5 PQC patch does not add
-#      those enum values, so the overlaid plugin fails to compile. Append
-#      macro equivalents (values match the 6.0.6 enum layout exactly:
-#      key_type_t 9/10/11 after KEY_ML_DSA_87=8, signature schemes right
-#      after SIGN_ML_DSA_87) to the plugin's local pkcs11.h, which all three
-#      affected sources include. Build-tree only — repo sources untouched.
-PKCS11_PLUGIN_H="src/libstrongswan/plugins/pkcs11/pkcs11.h"
-if ! grep -q "WASM_SLHDSA_COMPAT_605" "$PKCS11_PLUGIN_H"; then
-    cat >> "$PKCS11_PLUGIN_H" <<'EOF'
-
-/* WASM_SLHDSA_COMPAT_605 — SLH-DSA key/signature enum values for the 6.0.5
- * build (only the 6.0.6 core patch defines them in public_key.h). Values
- * mirror strongswan-6.0.6-pqc-slhdsa.patch. */
-#ifndef KEY_SLH_DSA_SHA2_128S
-#define KEY_SLH_DSA_SHA2_128S  ((key_type_t)9)
-#define KEY_SLH_DSA_SHA2_192S  ((key_type_t)10)
-#define KEY_SLH_DSA_SHA2_256S  ((key_type_t)11)
-#define SIGN_SLH_DSA_SHA2_128S ((signature_scheme_t)(SIGN_ML_DSA_87 + 1))
-#define SIGN_SLH_DSA_SHA2_192S ((signature_scheme_t)(SIGN_ML_DSA_87 + 2))
-#define SIGN_SLH_DSA_SHA2_256S ((signature_scheme_t)(SIGN_ML_DSA_87 + 3))
-#endif
-EOF
-    echo "[build]   appended SLH-DSA 6.0.5 compat defines to $PKCS11_PLUGIN_H"
-else
-    echo "[build]   $PKCS11_PLUGIN_H already has SLH-DSA compat defines, skipping"
-fi
-
 # 6. Apply WASM patch (core emscripten plumbing + pkcs11_library static-link
 #    hooks). Applied AFTER the plugin overlay so its pkcs11_library.c hunks
-#    target the pqctoday version that's now in the tree.
+#    target the pqctoday version that's now in the tree (pkcs11_library.c is
+#    byte-identical to upstream 6.2.0, so the hunks apply either way).
 echo "[build] Applying $WASM_PATCH..."
 apply_patch "$WASM_PATCH" "WASM patch"
 
@@ -417,7 +362,7 @@ else
     echo "[build]   $CHARON_C already patched, skipping"
 fi
 
-# 7.7. WASM receiver driver — strongswan-6.0.5-wasm.patch already short-circuits
+# 7.7. WASM receiver driver — strongswan-6.2.0-wasm.patch already short-circuits
 #      the queue_job in receiver_create() (no thread pool in WASM), but never
 #      wired anything to actually call receive_packets(). The patch comment
 #      says "the replacement main loop in src/charon/charon.c spins forever;
@@ -617,6 +562,7 @@ emconfigure ./configure \
     --enable-ikev2 \
     --enable-monolithic \
     --enable-pkcs11 \
+    --enable-compsigs \
     --enable-nonce \
     --enable-random \
     --enable-sha1 \

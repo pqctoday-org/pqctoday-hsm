@@ -23,6 +23,14 @@ additions over upstream:
 
 ## Build
 
+**2026-12 update — this folder is now based on strongSwan 6.2.0.** Upstream 6.2.0
+ships ML-DSA in the pkcs11 plugin and a complete PKCS#11 v3.2 `pkcs11.h`, so this folder
+only adds ML-KEM (`pkcs11_kem.*`), SLH-DSA, Ed448/Ed25519, the WASM token login and the
+MODP removal on top of upstream's files. Its patch form is
+`../strongswan-6.2.0-pkcs11.patch` (`../regen-strongswan-pkcs11-patch.sh 6.2.0`). The
+paragraph below describes the older 6.0.7 sandbox flow, which still uses the legacy
+`../strongswan-pkcs11.patch` file and not this folder.
+
 **Confirmed baseline: strongSwan 6.0.7.** `../strongswan-pkcs11.patch` (which
 overlays this directory's sources onto `src/libstrongswan/plugins/pkcs11/`) is
 generated against — and requires — 6.0.7 specifically: 6.0.7 renamed

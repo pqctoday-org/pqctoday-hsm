@@ -194,7 +194,7 @@ class Notices(Base):
         text = self.notices_text("strongswan")
         commit = self.manifest["bundles"]["strongswan"]["hsmCommit"]
         self.assertIn("GPL-2.0-or-later", text)
-        self.assertIn("strongswan-6.0.5.tar.bz2", text)
+        self.assertIn("strongswan-6.2.0.tar.bz2", text)
         self.assertIn(f"/tree/{commit}", text)
         gpl = self.members("strongswan")["public/licenses/engines/strongswan/LICENSES/strongswan/COPYING"].decode()
         self.assertIn("GNU GENERAL PUBLIC LICENSE", gpl)
