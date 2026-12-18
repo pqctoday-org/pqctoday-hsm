@@ -8,6 +8,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **The engines now build on OpenSSL 3.5.10 (the long-term-support line) instead of 3.6.3.** OpenSSL 3.6 reached
+  end of life on 2026-11-01 and no longer gets security fixes; 3.5 is supported until April 2030 and has every
+  post-quantum algorithm the engines use (ML-KEM, ML-DSA, SLH-DSA, the ML-KEM hybrid TLS groups, KMAC, AES-GCM-SIV).
+  The C++ engine, its browser build and the OpenSSL Studio bundle are rebuilt against 3.5.10; the pinned source
+  checksum and licence notice follow. What 3.5 lacks is used only by tests or optional extras: the OpenSSL provider
+  no longer offers the NIST security-category and KEM recipient-info key parameters (they return automatically on
+  an OpenSSL that has them), and one OpenSSL-only test helper is skipped. The HSS/LMS signature cross-check keeps
+  running against a separate OpenSSL 3.6.5 built only for that test; it is end of life, never linked into an engine
+  and never shipped.
+
 ## [0.33.0] — 2026-11-14
 
 Engine files: engines-7 (`openssl-pkcs11-a013c43c.tar.gz`, built from `a013c43c6`).
