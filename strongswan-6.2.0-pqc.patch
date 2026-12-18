@@ -66,7 +66,7 @@ index 139e7d4..ab52b0c 100644
  
  		if (expected_strength != AUTH_RULE_MAX)
 diff --git a/src/libstrongswan/credentials/keys/public_key.c b/src/libstrongswan/credentials/keys/public_key.c
-index 5a42051..1e2fca8 100644
+index 5a42051..cbd2ee1 100644
 --- a/src/libstrongswan/credentials/keys/public_key.c
 +++ b/src/libstrongswan/credentials/keys/public_key.c
 @@ -23,7 +23,7 @@
@@ -92,7 +92,17 @@ index 5a42051..1e2fca8 100644
  	"UNKNOWN",
  	"RSA_EMSA_PKCS1_NULL",
  	"RSA_EMSA_PKCS1_MD5",
-@@ -278,6 +281,12 @@ int key_type_to_oid(key_type_t type)
+@@ -98,6 +101,9 @@ ENUM(signature_scheme_names, SIGN_UNKNOWN, SIGN_MLDSA87_ECDSA_P521,
+ 	"MLDSA87_RSA3072_PSS",
+ 	"MLDSA87_RSA4096_PSS",
+ 	"MLDSA87_ECDSA_P521",
++	"SLH_DSA_SHA2_128S",
++	"SLH_DSA_SHA2_192S",
++	"SLH_DSA_SHA2_256S",
+ );
+ 
+ ENUM(encryption_scheme_names, ENCRYPT_UNKNOWN, ENCRYPT_RSA_OAEP_SHA512,
+@@ -278,6 +284,12 @@ int key_type_to_oid(key_type_t type)
  			return OID_MLDSA87_RSA4096_PSS_SHA512;
  		case KEY_MLDSA87_ECDSA_P521:
  			return OID_MLDSA87_ECDSA_P521_SHA512;
@@ -105,7 +115,7 @@ index 5a42051..1e2fca8 100644
  		default:
  			return OID_UNKNOWN;
  	}
-@@ -342,6 +351,12 @@ key_type_t key_type_from_oid(int oid)
+@@ -342,6 +354,12 @@ key_type_t key_type_from_oid(int oid)
  			return KEY_MLDSA87_RSA4096_PSS;
  		case OID_MLDSA87_ECDSA_P521_SHA512:
  			return KEY_MLDSA87_ECDSA_P521;
@@ -118,7 +128,7 @@ index 5a42051..1e2fca8 100644
  		default:
  			return KEY_ANY;
  	}
-@@ -405,6 +420,12 @@ static struct {
+@@ -405,6 +423,12 @@ static struct {
  	{ "mldsa44",				KEY_ML_DSA_44,				},
  	{ "mldsa65",				KEY_ML_DSA_65,				},
  	{ "mldsa87",				KEY_ML_DSA_87,				},
@@ -131,7 +141,7 @@ index 5a42051..1e2fca8 100644
  };
  
  /*
-@@ -523,6 +544,12 @@ signature_scheme_t signature_scheme_from_oid(int oid)
+@@ -523,6 +547,12 @@ signature_scheme_t signature_scheme_from_oid(int oid)
  			return SIGN_MLDSA87_RSA4096_PSS;
  		case OID_MLDSA87_ECDSA_P521_SHA512:
  			return SIGN_MLDSA87_ECDSA_P521;
@@ -144,7 +154,7 @@ index 5a42051..1e2fca8 100644
  	}
  	return SIGN_UNKNOWN;
  }
-@@ -617,6 +644,12 @@ int signature_scheme_to_oid(signature_scheme_t scheme)
+@@ -617,6 +647,12 @@ int signature_scheme_to_oid(signature_scheme_t scheme)
  			return OID_MLDSA87_RSA4096_PSS_SHA512;
  		case SIGN_MLDSA87_ECDSA_P521:
  			return OID_MLDSA87_ECDSA_P521_SHA512;
@@ -157,7 +167,7 @@ index 5a42051..1e2fca8 100644
  	}
  	return OID_UNKNOWN;
  }
-@@ -676,6 +709,9 @@ static struct {
+@@ -676,6 +712,9 @@ static struct {
  	{ KEY_MLDSA87_RSA3072_PSS,    0, { .scheme = SIGN_MLDSA87_RSA3072_PSS }},
  	{ KEY_MLDSA87_RSA4096_PSS,    0, { .scheme = SIGN_MLDSA87_RSA4096_PSS }},
  	{ KEY_MLDSA87_ECDSA_P521,     0, { .scheme = SIGN_MLDSA87_ECDSA_P521 }},
@@ -167,7 +177,7 @@ index 5a42051..1e2fca8 100644
  };
  
  /**
-@@ -896,6 +932,12 @@ key_type_t key_type_from_signature_scheme(signature_scheme_t scheme)
+@@ -896,6 +935,12 @@ key_type_t key_type_from_signature_scheme(signature_scheme_t scheme)
  			return KEY_MLDSA87_RSA4096_PSS;
  		case SIGN_MLDSA87_ECDSA_P521:
  			return KEY_MLDSA87_ECDSA_P521;
@@ -180,7 +190,7 @@ index 5a42051..1e2fca8 100644
  	}
  	return KEY_ANY;
  }
-@@ -953,6 +995,12 @@ int get_public_key_size(key_type_t type)
+@@ -953,6 +998,12 @@ int get_public_key_size(key_type_t type)
  			return 3118;
  		case KEY_MLDSA87_ECDSA_P521:
  			return 2725;
