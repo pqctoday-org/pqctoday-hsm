@@ -493,7 +493,7 @@ private:
 	CK_RV getMLKEMPublicKey(MLKEMPublicKey* publicKey, Token* token, OSObject* key);
 	CK_RV getClassicMcEliecePrivateKey(ClassicMcEliecePrivateKey* privateKey, Token* token, OSObject* key);
 	CK_RV getClassicMcEliecePublicKey(ClassicMcEliecePublicKey* publicKey, Token* token, OSObject* key);
-	// Classic McEliece (BSI TR-02102-1 §2.4.2) — all 10 parameter sets, liboqs-backed (D-2).
+	// Classic McEliece (BSI TR-02102-1 §2.4.2) — all 10 parameter sets, backed by the Rust classic-mceliece-multi crate (rust/mceliece-capi).
 	CK_RV generateClassicMcEliece
 	(
 		CK_SESSION_HANDLE hSession,

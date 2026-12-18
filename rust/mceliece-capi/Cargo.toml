@@ -1,0 +1,28 @@
+[package]
+name = "mceliece-capi"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "C ABI over classic-mceliece-multi: Classic McEliece keypair/encaps/decaps for all ten parameter sets, for the C++ engine. Static library only."
+publish = false
+
+# Not a member of the parent rust/ workspace on purpose: it is built by the C++
+# engine's CMake (cargo build --release --locked), with its own lockfile.
+[workspace]
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+classic-mceliece-multi = { path = "../classic-mceliece-multi", version = "0.1.0" }
+rand = { version = "0.8", default-features = false }
+zeroize = { version = "1.5", default-features = false, features = ["alloc"] }
+
+[profile.release]
+opt-level = 3
+# Unwinding stays on so a failing randomness callback or an unexpected panic is
+# caught at the C boundary and returned as an error code instead of aborting the
+# HSM process.
+panic = "unwind"
+lto = true
+codegen-units = 1

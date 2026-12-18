@@ -28,6 +28,11 @@ jobs:
 
       - uses: ./.github/actions/setup-openssl
 
+      # Classic McEliece is built with cargo (rust/mceliece-capi). The runner image
+      # carries a Rust toolchain; fail here, with a clear message, if that changes.
+      - name: Rust toolchain present (needed for Classic McEliece)
+        run: cargo --version
+
       - name: CMake configure
         run: |
           cmake -B build \

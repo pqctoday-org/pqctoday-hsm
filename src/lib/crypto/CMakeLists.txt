@@ -151,13 +151,11 @@ target_compile_options(${PROJECT_NAME} PRIVATE ${COMPILE_OPTIONS})
 
 if(NOT CMAKE_VERSION VERSION_LESS "3.12")
     target_link_libraries(${PROJECT_NAME} ${CRYPTO_LIBS})
-    # liboqs (Classic McEliece — D-2). `oqs` is the target name liboqs's own
-    # CMakeLists.txt defines; linking it here propagates its public include
-    # directory (<oqs/oqs.h> etc.) to this OBJECT library automatically —
-    # confirmed against the P0-2 spike, which needed the same include path
-    # (`-I build/include`) built by this same liboqs CMake project.
-    if(WITH_LIBOQS)
-        target_link_libraries(${PROJECT_NAME} oqs)
+    # Classic McEliece: the Rust static library built by the top-level
+    # CMakeLists.txt (rust/mceliece-capi). Linking the imported target also
+    # propagates <pqc_mceliece.h> and the system libraries Rust std needs.
+    if(WITH_MCELIECE_RUST)
+        target_link_libraries(${PROJECT_NAME} mceliece_capi)
     endif()
 endif()
 

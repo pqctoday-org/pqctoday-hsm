@@ -581,7 +581,7 @@ From `rust/Cargo.toml`:
 | `getrandom` 0.2 (js feature) | Browser-compatible CSPRNG |
 | `frodo-kem` 0.1 | FrodoKEM-640/976/1344 (AES + SHAKE) key encapsulation — BSI TR-02102-1 recommended, not NIST-standardized |
 | `classic-mceliece-rust` 2 (mceliece6688128 feature) | Classic McEliece key encapsulation — BSI TR-02102-1 recommended, not NIST-standardized |
-| `oqs` 0.10 (dev-dependency only) | liboqs bindings used solely as an independent cross-validation oracle for the two crates above; never a shipping/runtime dependency |
+| `oqs` 0.10 (dev-dependency only) | TEST-ONLY checker: bindings to a pinned, old liboqs (no Classic McEliece fixes are taken from it), used as a second opinion for the FrodoKEM and mceliece6688128 unit tests; never a shipping/runtime dependency, and the C++ engine no longer uses liboqs |
 
 ### Building the Rust Engine
 
@@ -993,6 +993,13 @@ cmake .. -DWITH_CRYPTO_BACKEND=openssl -DENABLE_MLKEM=ON -DENABLE_MLDSA=ON
 make
 make check
 ```
+
+Classic McEliece in the C++ engine comes from the Rust crate `rust/mceliece-capi`
+(the same `classic-mceliece-multi` code the Rust engine carries), built by `cargo`
+during the CMake build, so a Rust toolchain must be in `PATH`. To build without
+it, configure with `-DWITH_MCELIECE_RUST=OFF`: the engine then builds, and does
+not advertise the two Classic McEliece mechanisms. WebAssembly builds are always
+without it.
 
 ### Building the OpenSSL Provider (optional, native only)
 
