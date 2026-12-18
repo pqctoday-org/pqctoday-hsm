@@ -29,6 +29,7 @@ exit 1 = stale (a diff is printed to stderr).
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -40,12 +41,56 @@ MD = HERE / "REPLAY_REPORT.md"
 JSON = HERE / "REPLAY_REPORT.json"
 
 
+def _mapped_worktree_env(top: Path) -> dict[str, str] | None:
+    """Git environment for a linked worktree seen through a remapped mount.
+
+    A linked worktree's ``.git`` is a FILE naming an absolute host path
+    (``gitdir: <main>/.git/worktrees/<name>``). Inside the gate container the
+    workspace is mounted somewhere else, so that path does not exist and every
+    git call fails with exit 128. The same directory is still reachable next
+    to the checkout, so look for the longest tail of the recorded path under
+    one of the checkout's parent directories and point git at it.
+    """
+    dotgit = top / ".git"
+    if not dotgit.is_file():
+        return None
+    first = dotgit.read_text().splitlines()[0] if dotgit.read_text() else ""
+    if not first.startswith("gitdir:"):
+        return None
+    parts = Path(first[len("gitdir:"):].strip()).parts
+    for parent in top.parents:
+        for i in range(1, len(parts)):
+            cand = parent.joinpath(*parts[i:])
+            if (cand / "HEAD").is_file() and (cand / "commondir").is_file():
+                return {"GIT_DIR": str(cand), "GIT_WORK_TREE": str(top)}
+    return None
+
+
+_GIT_ENV: dict[str, str] | None = None
+
+
+def _git(args: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", *args], cwd=KMIP_ROOT, capture_output=True, text=True,
+        env=_GIT_ENV,
+    )
+
+
 def _git_root() -> Path:
-    out = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"],
-        cwd=KMIP_ROOT, capture_output=True, text=True, check=True,
-    ).stdout.strip()
-    return Path(out)
+    global _GIT_ENV
+    res = _git(["rev-parse", "--show-toplevel"])
+    if res.returncode != 0:
+        # Not resolvable as-is: try the remapped linked-worktree layout.
+        extra = _mapped_worktree_env(KMIP_ROOT.parent)
+        if extra is None:
+            sys.stderr.write(res.stderr)
+            raise SystemExit("check_report_fresh: not inside a git checkout")
+        _GIT_ENV = {**os.environ, **extra}
+        res = _git(["rev-parse", "--show-toplevel"])
+        if res.returncode != 0:
+            sys.stderr.write(res.stderr)
+            raise SystemExit("check_report_fresh: git cannot read this worktree")
+    return Path(res.stdout.strip())
 
 
 _MD_TS = re.compile(r"^Generated: .*$", re.MULTILINE)
@@ -68,10 +113,7 @@ def normalize_json(text: str) -> str:
 
 
 def head_blob(rel_path: Path) -> str | None:
-    res = subprocess.run(
-        ["git", "show", f"HEAD:{rel_path.as_posix()}"],
-        cwd=KMIP_ROOT, capture_output=True, text=True,
-    )
+    res = _git(["show", f"HEAD:{rel_path.as_posix()}"])
     if res.returncode != 0:
         return None
     return res.stdout
