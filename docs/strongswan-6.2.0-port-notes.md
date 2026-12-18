@@ -221,3 +221,32 @@ run six scenarios (two peers, SAB packet routing, 192.168.0.1 / .2): PSK and ML-
 (ecp256), hybrid (ecp256 + ke1_mlkem768) and pure ML-KEM-768. All six reached IKE_SA and CHILD_SA ESTABLISHED on both peers.
 
 Not exercised at run time: SLH-DSA key types 27-29 (compiled only), composite ML-DSA signatures, ML-DSA-44/87, ML-KEM-512/1024.
+
+## Phase 3 (2026-12-18): real test, run-time coverage, composite, PPK, rekey
+
+`tests/strongswan-handshake.mjs` (+ `tests/strongswan-handshake-worker.cjs`, fixtures in `tests/fixtures/strongswan-composite/`)
+replaces the throwaway harness. 27 scenarios, all PASS in 85 s against the 6.2.0 build (logs: `backups/vpn-ssh-pqc-1218/strongswan62-logs/phase3/final/`):
+PSK x {classical, hybrid, pure}; ML-DSA-65 x 3 KE; ML-DSA-44; ML-DSA-87; ML-DSA-44 vs 87 (hybrid); ML-KEM-512/1024 pure and hybrid;
+SLH-DSA-SHA2-128s/192s/256s (key types 27-29); RSA-3072 on both peers and RSA-3072 vs ML-DSA-65; composite MLDSA65-ECDSA-P256 (classical, hybrid);
+RFC 8784 PPK (classical, hybrid); IKE_SA + CHILD_SA rekey; four negative scenarios (wrong PSK, token key absent, PPK mismatch, PPK required but missing).
+
+### Findings that change the Hub side
+
+* ML-DSA-87 (and SLH-DSA) IKE_AUTH exceeds charon's default `charon.max_packet` (10000 B): `fragmented IKE message exceeds the maximum packet size of 10000 bytes`,
+  the handshake hangs. The test sets `max_packet = 200000` (30000 was still too small for SLH-DSA-192s: IKE_AUTH is 24 fragments, ~33 kB).
+* Composite ML-DSA: see below. Keys cannot live in the token.
+* Charon's scheduler never runs in this single-threaded build; rekey needs the new receive-loop tick (`WASM_IKE_REKEY_SECS` / `WASM_CHILD_REKEY_SECS`).
+* The ipsec.conf text the workshop shows is display-only; the real configuration is built in `strongswan-wasm-shims/wasm_backend.c` from ENV.
+
+### Composite ML-DSA (compsigs, RFC 10073), read from the 6.2.0 source
+
+* Variants: the 18 key types in `plugins/compsigs/compsigs_params.c` (ML-DSA-44/65/87 with RSA-2048/3072/4096 PSS or PKCS#1 v1.5, Ed25519, Ed448, ECDSA P-256/P-384/P-521/brainpool); labels like `COMPSIG-MLDSA65-ECDSA-P256-SHA512`. pki type names are e.g. `mldsa65+ecdsa256`.
+* Private key: `compsigs_private_key_load()` (compsigs_private_key.c:510-570) accepts only `BUILD_BLOB` / `BUILD_BLOB_ASN1_DER` (PKCS#8). The blob is `ML-DSA seed (32 B) || traditional private key`; the ML-DSA half is created with `lib->creds->create(CRED_PRIVATE_KEY, ml_dsa type, BUILD_BLOB, seed)` and the traditional half from the rest. There is no PKCS#11 constructor, so a composite private key cannot be held by softhsmv3; it lives in charon's memory. (The component *verify* path could use pkcs11/openssl; signing needs the in-memory key.)
+* Public key / certificate: ordinary X.509 with the composite SPKI OID; verified through `PUBKEY_VERIFY` features that depend on the ML-DSA scheme plus the traditional scheme and the pre-hash (all provided by `openssl`/`pkcs11`/`ml` + `sha2`).
+* Config in native strongSwan: `swanctl.conf` `local { auth = pubkey; certs = x.pem }` with `secrets { private { file = x.key } }`. In this WASM backend: new `WASM_LOCAL_PRIVKEY_FILE=/etc/ipsec.d/private/<role>.key` (+ cert at `/etc/ipsec.d/certs/<role>.crt` as before).
+* Result: composite MLDSA65-ECDSA-P256 handshake passes both classical and hybrid KE: both peers log `authentication of '<other key id>' with MLDSA65_ECDSA_P256 successful`. Identity is the SHA-1 key id of the public key (`ID_KEY_ID`), derived in `wasm_backend.c`.
+* Key + certificate generation is not available in the browser today: the fixtures were generated with a natively built strongSwan 6.2.0 `pki` (`pki --gen --type mldsa65+ecdsa256`, `pki --self`). softhsmv3 cannot generate or hold a composite key.
+
+### PPK (RFC 8784)
+
+`WASM_PPK_ID`, `WASM_PPK`, `WASM_PPK_REQUIRED=1` (all optional) feed `peer_cfg` `ppk_id` / `OPT_PPK_REQUIRED` and a `SHARED_PPK` credential. Evidence: `N(USE_PPK)` in IKE_SA_INIT, `N(PPK_ID)` in IKE_AUTH, `using PPK for PPK_ID 'ppk-test-1'` on both peers; mismatching secrets give `tried 1 shared key ... but MAC mismatched` / `AUTHENTICATION_FAILED`; required-but-missing gives `selected peer config 'wasm' unacceptable: PPK policy mismatch`.
