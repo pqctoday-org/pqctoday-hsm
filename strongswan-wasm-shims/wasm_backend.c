@@ -49,6 +49,14 @@
 #include <credentials/auth_cfg.h>
 #include <credentials/sets/mem_cred.h>
 #include <selectors/traffic_selector.h>
+#include <credentials/certificates/certificate.h>
+#include <credentials/certificates/x509.h>
+#include <credentials/keys/private_key.h>
+#include <credentials/keys/signature_params.h>
+#include <utils/identification.h>
+#include <crypto/rngs/rng.h>
+#include <asn1/asn1.h>
+#include <emscripten.h>
 
 /*─────────────────────────────────────────────────────────────────────*/
 /* Globals                                                             */
@@ -614,6 +622,177 @@ void wasm_setup_config(int unused)
 
 }
 
+
+
+/*─────────────────────────────────────────────────────────────────────*/
+/* wasm_gen_composite — composite (RFC 10073) key + self-signed cert    */
+/*─────────────────────────────────────────────────────────────────────*/
+
+/* Generate a composite key pair and a self-signed certificate with
+ * strongSwan's own credential builders (the code path `pki --gen` and
+ * `pki --self` use) and write both to the worker file system.
+ *
+ *   type        key type name as accepted by `pki --gen --type`, e.g.
+ *               "mldsa65+ecdsa256", "mldsa65+ed25519", "mldsa65+rsa3072pss"
+ *   dn          certificate subject, e.g. "CN=vpn-initiator, O=PQC-Simulation"
+ *   valid_days  validity in days from now (<= 0: 3650)
+ *   key_path    where the private key (PKCS#8 PEM) goes; this is the file
+ *               WASM_LOCAL_PRIVKEY_FILE must name
+ *   cert_path   where the certificate (PEM) goes, e.g. /etc/ipsec.d/certs/<role>.crt
+ *   ca          1: mark the certificate as a CA (self-signed trust anchor) which
+ *               also makes the x509 builder add a SubjectKeyIdentifier
+ *
+ * Returns the certificate PEM in a malloc'd string (caller frees with
+ * _free) or NULL on failure (reason logged at level 1).
+ *
+ * It must be called BEFORE _main(): charon's library is not initialised yet,
+ * so this function initialises it, loads just the plugins the builders need,
+ * and de-initialises it again; _main() then starts from a clean library.
+ * The composite private key is held by the daemon (a file in its own memory
+ * file system), never by the PKCS#11 token: compsigs builds the key from a
+ * single ML-DSA-seed || traditional-key blob (compsigs_private_key_load) and
+ * has no PKCS#11 constructor. */
+EMSCRIPTEN_KEEPALIVE
+char *wasm_gen_composite(const char *type_name, const char *dn,
+                         int valid_days, const char *key_path,
+                         const char *cert_path, int ca)
+{
+    key_type_t type = KEY_ANY;
+    private_key_t *priv = NULL;
+    public_key_t *pub = NULL;
+    certificate_t *cert = NULL;
+    identification_t *id = NULL;
+    signature_params_t *scheme = NULL;
+    enumerator_t *e;
+    signature_params_t *sp;
+    chunk_t enc = chunk_empty, serial = chunk_empty;
+    char *pem_out = NULL;
+    bool inited_here = FALSE;
+    time_t now = time(NULL);
+    rng_t *rng;
+    FILE *f;
+
+    if (!lib)
+    {
+        if (!library_init(NULL, "charon"))
+        {
+            return NULL;
+        }
+        inited_here = TRUE;
+        if (!lib->plugins->load(lib->plugins,
+                "pem pkcs1 pkcs8 x509 pubkey constraints nonce aes sha1 sha2 "
+                "hmac kdf openssl random compsigs"))
+        {
+            fprintf(stderr, "wasm_gen_composite: loading plugins failed\n");
+            goto end;
+        }
+    }
+    if (!key_type_from_string(type_name, FALSE, &type) || type == KEY_ANY)
+    {
+        DBG1(DBG_LIB, "wasm_gen_composite: unknown key type '%s'", type_name);
+        goto end;
+    }
+    priv = lib->creds->create(lib->creds, CRED_PRIVATE_KEY, type,
+                              BUILD_KEY_SIZE, 0, BUILD_END);
+    if (!priv)
+    {
+        DBG1(DBG_LIB, "wasm_gen_composite: private key generation failed");
+        goto end;
+    }
+    pub = priv->get_public_key(priv);
+    id = identification_create_from_string((char *)dn);
+    if (!pub || id->get_type(id) != ID_DER_ASN1_DN)
+    {
+        DBG1(DBG_LIB, "wasm_gen_composite: no public key or subject is not a DN");
+        goto end;
+    }
+    /* serial: 8 random bytes, positive (same rule as pki --self) */
+    rng = lib->crypto->create_rng(lib->crypto, RNG_STRONG);
+    if (!rng || !rng->allocate_bytes(rng, 8, &serial))
+    {
+        DESTROY_IF(rng);
+        goto end;
+    }
+    rng->destroy(rng);
+    serial.ptr[0] &= 0x7f;
+    if (!serial.ptr[0])
+    {
+        serial.ptr[0] = 1;
+    }
+    /* default scheme for the key type, as pki's get_default_digest/scheme does */
+    e = signature_schemes_for_key(priv->get_type(priv), priv->get_keysize(priv));
+    if (e->enumerate(e, &sp))
+    {
+        scheme = signature_params_clone(sp);
+    }
+    e->destroy(e);
+    if (!scheme)
+    {
+        DBG1(DBG_LIB, "wasm_gen_composite: no signature scheme for key type");
+        goto end;
+    }
+    cert = lib->creds->create(lib->creds, CRED_CERTIFICATE, CERT_X509,
+                BUILD_SIGNING_KEY, priv, BUILD_PUBLIC_KEY, pub,
+                BUILD_SUBJECT, id,
+                BUILD_NOT_BEFORE_TIME, now - 60,
+                BUILD_NOT_AFTER_TIME,
+                    now + (time_t)(valid_days > 0 ? valid_days : 3650) * 86400,
+                BUILD_SERIAL, serial, BUILD_SIGNATURE_SCHEME, scheme,
+                BUILD_X509_FLAG, ca ? X509_CA : 0,
+                BUILD_PATHLEN, X509_NO_PATH_LEN_CONSTRAINT,
+                BUILD_END);
+    if (!cert)
+    {
+        DBG1(DBG_LIB, "wasm_gen_composite: generating certificate failed");
+        goto end;
+    }
+    if (!priv->get_encoding(priv, PRIVKEY_PEM, &enc))
+    {
+        DBG1(DBG_LIB, "wasm_gen_composite: encoding private key failed");
+        goto end;
+    }
+    f = fopen(key_path, "w");
+    if (!f || fwrite(enc.ptr, enc.len, 1, f) != 1)
+    {
+        DBG1(DBG_LIB, "wasm_gen_composite: writing %s failed", key_path);
+        if (f) fclose(f);
+        goto end;
+    }
+    fclose(f);
+    chunk_clear(&enc);
+    if (!cert->get_encoding(cert, CERT_PEM, &enc))
+    {
+        DBG1(DBG_LIB, "wasm_gen_composite: encoding certificate failed");
+        goto end;
+    }
+    f = fopen(cert_path, "w");
+    if (!f || fwrite(enc.ptr, enc.len, 1, f) != 1)
+    {
+        DBG1(DBG_LIB, "wasm_gen_composite: writing %s failed", cert_path);
+        if (f) fclose(f);
+        goto end;
+    }
+    fclose(f);
+    pem_out = malloc(enc.len + 1);
+    memcpy(pem_out, enc.ptr, enc.len);
+    pem_out[enc.len] = 0;
+end:
+    chunk_clear(&enc);
+    chunk_free(&serial);
+    DESTROY_IF(cert);
+    DESTROY_IF(id);
+    DESTROY_IF(pub);
+    DESTROY_IF(priv);
+    if (scheme)
+    {
+        signature_params_destroy(scheme);
+    }
+    if (inited_here)
+    {
+        library_deinit();
+    }
+    return pem_out;
+}
 
 /*─────────────────────────────────────────────────────────────────────*/
 /* wasm_tick — timed rekey trigger (initiator only)                    */
