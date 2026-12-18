@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 // Worker for tests/strongswan-handshake.mjs: runs ONE charon (strongSwan WASM) in a node
 // worker_threads worker, the same way public/wasm/strongswan_worker.js does in a browser
 // worker (INIT / GEN_KEYS / PANEL_PKCS11 / WRITE_FILES / START, packet I/O through a

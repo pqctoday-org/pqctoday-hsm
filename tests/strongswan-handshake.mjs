@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 // Headless two-peer IKEv2 handshake test for the strongSwan WASM engine.
 //
 //   node tests/strongswan-handshake.mjs --charon-dir <dir with charon + charon.wasm>
