@@ -175,3 +175,31 @@ steps 4.5 (OID_SECP aliases) and 5.5 (SLH-DSA 6.0.5 macros) removed, `--enable-c
   the shims need a PPK `shared_key_t` (`SHARED_PPK`) served from the credential set that already holds
   the PSK (`wasm_backend.c`), a config switch `ppk_id`/`ppk_required` on the `peer_cfg`, and a way for the
   JS side to pass the PPK bytes in (new exported `wasm_set_ppk`). No kernel or socket shim change.
+
+## Task 5 — Emscripten versions used by the engine build scripts
+
+| Script | Toolchain it uses | Pinned? |
+|---|---|---|
+| `scripts/local-gate.sh` (runs `scripts/build-wasm.sh` in a container) | `emscripten/emsdk@sha256:e077d54e2b8970575ebc4f185ac1de0b95c05f2b266134d4ba27449af7aebf65` (comment says emsdk 6.0.10, arm64) | by digest |
+| `scripts/build-openssl-studio-wasm.sh` | header says run in `emscripten/emsdk@sha256:3a0d11e50f072dc2c4bc92e3b05ab1340fb7d4dd152f80b8af35fc1c6f15e644` (6.0.4, arm64); the script itself only needs `emcc` in PATH | by digest in a comment, not enforced |
+| `scripts/build-wasm.sh` (SoftHSMv3 C++ engine) | `emcc` from PATH ("3.x+") | no |
+| `scripts/build-openssl-wasm.sh` | `emcc` from PATH ("3.x+") | no |
+| `scripts/build-pkcs11-provider-wasm.sh` | `emcc` from PATH | no |
+| `scripts/build-strongswan-wasm.sh` | `emcc` from PATH ("3.x+"; header said verified with emcc 5.0.7) | no |
+| `scripts/build-kmip-wasm.sh`, `scripts/build-fhe-browser-kat.sh` | Rust `wasm32-unknown-unknown` + wasm-bindgen, no Emscripten | n/a |
+| `scripts/gate-container/Dockerfile` | adds the Rust `wasm32-unknown-emscripten` target only (no emsdk) | n/a |
+| `engines/bundles.json` | `openssl-pkcs11` has `cargoTarget` `wasm32-unknown-emscripten` (the Rust engine linked into the studio bundle) | follows the studio image |
+
+Both digests are present as local Docker images on this machine (`e077d54e2b89` = 6.0.10,
+`3a0d11e50f07` = 6.0.4); the host `emsdk` checkout in the workspace reports 6.0.4.
+
+**Proposal: one pinned image for every C/C++ engine — `emscripten/emsdk@sha256:e077d54e…af7aebf65` (6.0.10).**
+It is the newest one already used (by the gate that builds the SoftHSMv3 engine), so the
+SoftHSMv3 archive that the strongSwan build links (`libsofthsmv3-static.a`) and charon would be built by the
+same compiler. Steps for a follow-up (not done in this branch): (1) put the digest in one place
+(`scripts/emsdk-image.env`) and have `local-gate.sh`, the studio header and the strongSwan build use it;
+(2) make each build script check `emcc --version` against the pinned version and fail otherwise;
+(3) rebuild the studio bundle once with 6.0.10, because its Rust `wasm32-unknown-emscripten` static
+library must be compiled by a rustc whose Emscripten ABI matches the linking emsdk — that is the one
+place where the move from 6.0.4 is not a drop-in; (4) record the version in each bundle's manifest.
+`scripts/build-strongswan-wasm.sh` already prints `emcc --version` at the start of every run.
