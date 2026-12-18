@@ -907,7 +907,11 @@ if [[ $RUN_OPENSSL_PROVIDER == 1 ]]; then
   # cost one misdiagnosis (a real PASS=16/FAIL=74 run was read against "27"
   # as if 27 were still the target). The gate keys off the harness's own
   # exit status, never this string; keep it honest anyway.
-  run_step "OpenSSL provider coverage (112 PASS / 0 FAIL / 0 XFAIL / 0 XPASS)" \
+  # On OpenSSL 3.5 five cases are reported SKIP with their reason (T23/T23b/T23c
+  # need the 3.6 security-category parameter; T24b/T26d need EVP_KDF_derive_SKEY):
+  # 107 PASS / 0 FAIL / 0 XFAIL / 0 XPASS / 5 SKIP as of 2026-12-18. A skip is
+  # never counted as a pass.
+  run_step "OpenSSL provider coverage (107 PASS / 0 FAIL / 0 XFAIL / 0 XPASS / 5 SKIP on 3.5)" \
     "cd $AG_CONTAINER_ROOT && bash scripts/test-openssl-provider.sh"
 fi
 

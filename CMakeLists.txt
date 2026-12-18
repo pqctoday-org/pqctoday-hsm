@@ -264,7 +264,7 @@ if(NOT EMSCRIPTEN AND BUILD_TESTS)
     target_link_libraries(dump_int_param ${OPENSSL_LIBRARIES})
 
     # lms-xdr-verify: phase-4 R9 test helper. Verifies an HSS-token-signed
-    # signature using OpenSSL 3.6.3's own native LMS implementation,
+    # signature using OpenSSL's own native LMS implementation,
     # independent of the pkcs11-provider and the engine — see the file's
     # own header comment for why the openssl CLI can't reach this path
     # (the "xdr" LMS decoder has no PEM/DER auto-detect entry) and why two
@@ -380,9 +380,21 @@ if(NOT EMSCRIPTEN AND BUILD_TESTS)
     # ever exporting the intermediate key material. Plain OpenSSL linking
     # (loads pkcs11-provider at runtime like any application), no
     # provider-internal symbols needed.
-    add_executable(skey_flow_probe scripts/skey-flow-probe.c)
-    target_include_directories(skey_flow_probe PRIVATE ${OPENSSL_INCLUDE_DIR})
-    target_link_libraries(skey_flow_probe ${OPENSSL_LIBRARIES})
+    # Built only if the OpenSSL in use really has EVP_KDF_derive_SKEY (a
+    # feature check, not a version test): OpenSSL 3.5 has EVP_SKEY but not the
+    # derive-to-SKEY KDF calls (added in 3.6). The gate reports the probe's
+    # cases as SKIPPED with this reason, never as passed.
+    include(CheckSymbolExists)
+    set(CMAKE_REQUIRED_INCLUDES ${OPENSSL_INCLUDE_DIR})
+    check_symbol_exists(EVP_KDF_derive_SKEY "openssl/kdf.h" HAVE_EVP_KDF_DERIVE_SKEY)
+    unset(CMAKE_REQUIRED_INCLUDES)
+    if(HAVE_EVP_KDF_DERIVE_SKEY)
+        add_executable(skey_flow_probe scripts/skey-flow-probe.c)
+        target_include_directories(skey_flow_probe PRIVATE ${OPENSSL_INCLUDE_DIR})
+        target_link_libraries(skey_flow_probe ${OPENSSL_LIBRARIES})
+    else()
+        message(STATUS "skey_flow_probe: SKIPPED — OpenSSL ${OPENSSL_VERSION} has no EVP_KDF_derive_SKEY (3.6+)")
+    endif()
 
     # shake-sign-probe: phase-8 R38 test helper — drives EVP_DigestSign*
     # directly with a SHAKE128/256 digest name, bypassing the openssl(1)
