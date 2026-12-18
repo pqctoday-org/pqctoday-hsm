@@ -204,19 +204,20 @@ library must be compiled by a rustc whose Emscripten ABI matches the linking ems
 place where the move from 6.0.4 is not a drop-in; (4) record the version in each bundle's manifest.
 `scripts/build-strongswan-wasm.sh` already prints `emcc --version` at the start of every run.
 
-## Task 6 — build: NOT RUN
+## Task 6 — build and handshake (phase 2, 2026-12-18)
 
-`uptime` 1-minute load average at the time of the decision (2026-12-18, ~01:34–01:37 local):
-63.7, 71.6, 80.2 (three readings 45 s apart, rising), against the limit of 40. The build was
-therefore not started, nothing was compiled, `verify-strongswan-plugins.sh` was not run, and there is
-no charon banner string to report. Also missing in this fresh worktree (both gitignored build inputs):
-`deps/openssl-wasm/` (from `scripts/build-openssl-wasm.sh`) and the SoftHSMv3 static WASM archive
-(`build-wasm/src/lib/libsofthsmv3-static.a`, from `scripts/build-wasm.sh`); the build needs both, so a
-full run is: OpenSSL WASM → SoftHSMv3 WASM → this script, all inside the pinned emsdk image.
+Load was ~10 when phase 2 started. Built in the pinned emsdk image (`e077d54e…`, Emscripten 6.0.10) after merging
+`feat/openssl-3-5-10-1218` (merge `d7dc47fc`, no conflicts): OpenSSL 3.5.10 WASM, SoftHSMv3 static WASM, then
+`scripts/build-strongswan-wasm.sh` with `BUILD_ROOT=/build SKIP_INSTALL_TO_HUB=1`. Result: `charon.wasm` 13,528,891 bytes,
+banner `Starting IKE charon daemon (strongSwan 6.2.0, Emscripten 6.0.10, wasm32)`.
 
-**Not verified by compilation:** `oid.pl` on the patched `oid.txt`; the SLH-DSA core patch; the merged
-`pkcs11_*.c` files against the v3.2 `pkcs11.h` (e.g. whether `pkcs11_kem.c` and `strongswan-wasm-shims/pkcs11_wasm_rpc.c`
-still compile against upstream's `CK_FUNCTION_LIST`, which is a different struct definition than the old
-hand-extended one); the shims against 6.2.0 headers; whether the ten `sed`/`awk` workarounds are still
-sufficient (new `ml` and `compsigs` plugins add function-pointer casts); softhsmv3 behaviour with upstream's
-`CK_SIGN_ADDITIONAL_CONTEXT` ML-DSA parameter.
+Build fixes (one commit each): `pkcs11_kem.c` uses `key_exchange_check_pubkey_len` (6.2.0 rename); the three SLH-DSA names
+were missing from `signature_scheme_names` (ENUM size check); charon links `-lc++ -lc++abi` because `libsofthsmv3-static.a` is C++.
+`pkcs11_wasm_rpc.c` compiled against upstream's `CK_FUNCTION_LIST` without changes.
+
+Handshake check: there is no headless harness in this repo or the Hub (the e2e spec only compiles the WASM and checks exports).
+A throwaway Node `worker_threads` harness that mirrors `strongswan_worker.js` + `bridge.ts` was written outside the repo and
+run six scenarios (two peers, SAB packet routing, 192.168.0.1 / .2): PSK and ML-DSA-65 certificate auth, each with classical
+(ecp256), hybrid (ecp256 + ke1_mlkem768) and pure ML-KEM-768. All six reached IKE_SA and CHILD_SA ESTABLISHED on both peers.
+
+Not exercised at run time: SLH-DSA key types 27-29 (compiled only), composite ML-DSA signatures, ML-DSA-44/87, ML-KEM-512/1024.
