@@ -1,5 +1,5 @@
 //! Interop proof for `SecP384r1MLKEM1024` (`0x11ed`) against a real,
-//! independent implementation — OpenSSL 3.6.
+//! independent implementation — OpenSSL 3.5 or later.
 //!
 //! **Why this test is the gate, and the unit tests are not.** The unit tests in
 //! `src/server/secp384r1mlkem1024.rs` round-trip the group against itself. That
@@ -7,19 +7,19 @@
 //! order or the share layout is reversed, both sides reverse it identically and
 //! agree perfectly — while every other implementation on earth disagrees. Only a
 //! handshake against a peer that did NOT come from this codebase proves the wire
-//! format. OpenSSL 3.6 has `SecP384r1MLKEM1024` natively, so it is that peer.
+//! format. OpenSSL (3.5 and later) has `SecP384r1MLKEM1024` natively, so it is that peer.
 //!
-//! **Venue: `#[ignore]`.** It needs an OpenSSL ≥ 3.6 binary that lists the
-//! group, which the CI image does not have (the Rust container ships 3.5.6,
-//! which has ML-KEM but not this hybrid). Run it from the local gate, or
-//! directly:
+//! **Venue: `#[ignore]`.** It needs an OpenSSL ≥ 3.5 binary that lists the
+//! group (`openssl list -tls-groups`). Verified: OpenSSL 3.5.10 lists it and
+//! negotiates it; earlier 3.5.x releases were not tested. Run it from the local
+//! gate, or directly:
 //!
 //! ```bash
-//! # In a container/host with OpenSSL >= 3.6:
+//! # In a container/host with OpenSSL >= 3.5:
 //! cargo test --test secp384r1mlkem1024_interop -- --ignored --nocapture
 //!
 //! # Point at a specific binary if the default `openssl` is older:
-//! OPENSSL_BIN=/usr/local/openssl-3.6/bin/openssl \
+//! OPENSSL_BIN=/usr/local/ssl/bin/openssl \
 //!   cargo test --test secp384r1mlkem1024_interop -- --ignored --nocapture
 //! ```
 //!
@@ -47,11 +47,11 @@ fn require_openssl_with_group() -> String {
     let out = Command::new(&bin)
         .args(["list", "-tls-groups"])
         .output()
-        .unwrap_or_else(|e| panic!("cannot run `{bin}`: {e}. Set OPENSSL_BIN to an OpenSSL >= 3.6"));
+        .unwrap_or_else(|e| panic!("cannot run `{bin}`: {e}. Set OPENSSL_BIN to an OpenSSL >= 3.5"));
     let groups = String::from_utf8_lossy(&out.stdout).to_lowercase();
     assert!(
         groups.contains("secp384r1mlkem1024"),
-        "`{bin}` does not offer SecP384r1MLKEM1024 (needs OpenSSL >= 3.6). \
+        "`{bin}` does not offer SecP384r1MLKEM1024 (needs OpenSSL >= 3.5 that lists it). \
          Groups reported: {groups}"
     );
     bin
@@ -224,7 +224,7 @@ fn openssl_client(bin: &str, port: u16, groups: &str) -> HandshakeOutcome {
 /// THE test: an independent implementation completes a handshake with our
 /// locally-composed group. A reversed combiner or a mis-sized share fails here.
 #[test]
-#[ignore = "needs OpenSSL >= 3.6; run via scripts/local-gate.sh --tls-interop"]
+#[ignore = "needs OpenSSL >= 3.5 with the group; run via scripts/local-gate.sh --tls-interop"]
 fn openssl_36_completes_a_handshake_using_our_secp384r1mlkem1024() {
     let bin = require_openssl_with_group();
     let port = spawn_server(vec![SECP384R1MLKEM1024]);
@@ -237,7 +237,7 @@ fn openssl_36_completes_a_handshake_using_our_secp384r1mlkem1024() {
 
     assert!(
         r.established,
-        "OpenSSL 3.6 could NOT complete a handshake against our \
+        "OpenSSL could NOT complete a handshake against our \
          SecP384r1MLKEM1024. This is the reversed-combiner / wrong-share-layout \
          failure the self-round-trip test cannot see.\n{}",
         r.output
@@ -264,7 +264,7 @@ fn openssl_36_completes_a_handshake_using_our_secp384r1mlkem1024() {
 /// client, must FAIL. Without this, the test above could pass on a server that
 /// accepts anything, proving nothing about enforcement.
 #[test]
-#[ignore = "needs OpenSSL >= 3.6; run via scripts/local-gate.sh --tls-interop"]
+#[ignore = "needs OpenSSL >= 3.5 with the group; run via scripts/local-gate.sh --tls-interop"]
 fn a_classical_only_client_is_refused_by_the_quantum_safe_group_set() {
     let bin = require_openssl_with_group();
     let port = spawn_server(vec![SECP384R1MLKEM1024]);
@@ -294,7 +294,7 @@ fn a_classical_only_client_is_refused_by_the_quantum_safe_group_set() {
 /// The full §3.3.3 set, exactly as `quantum_safe_provider()` ships it: each of
 /// the three mandated groups must independently negotiate.
 #[test]
-#[ignore = "needs OpenSSL >= 3.6; run via scripts/local-gate.sh --tls-interop"]
+#[ignore = "needs OpenSSL >= 3.5 with the group; run via scripts/local-gate.sh --tls-interop"]
 fn all_three_mandated_groups_negotiate_against_openssl() {
     let bin = require_openssl_with_group();
 

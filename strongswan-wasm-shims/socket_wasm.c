@@ -27,6 +27,10 @@
 #include <networking/host.h>
 #include <utils/chunk.h>
 
+/* Implemented in wasm_backend.c (timed rekey trigger). */
+int wasm_tick_poll_ms(void);
+void wasm_tick(void);
+
 /* Maximum IKE packet size we'll ever read/write. Keep in sync with
  * strongswan_worker.js netInboxBytes region (SAB total size minus 16-byte
  * header). 64 KiB is more than enough for any IKE or IKE fragment. */
@@ -44,7 +48,8 @@
  */
 EM_JS(int, wasm_net_receive, (uint8_t *buf, int buflen,
                               uint32_t *src_ip_out, uint32_t *src_port_out,
-                              uint32_t *dst_ip_out, uint32_t *dst_port_out), {
+                              uint32_t *dst_ip_out, uint32_t *dst_port_out,
+                              int poll_ms), {
     var sab = Module._wasm_net_sab;
     if (!sab) return 0;
     /* Layout — must match bridge.ts case 'PACKET_OUT':
@@ -62,7 +67,12 @@ EM_JS(int, wasm_net_receive, (uint8_t *buf, int buflen,
     var hdr = new Int32Array(sab, 0, 6);
     var body = new Uint8Array(sab, 24);
     while (Atomics.load(hdr, 0) !== 1) {
-        Atomics.wait(hdr, 0, 0);
+        if (poll_ms > 0) {
+            /* wake up periodically so C can run timed work (wasm_tick) */
+            if (Atomics.wait(hdr, 0, 0, poll_ms) === 'timed-out') return -1;
+        } else {
+            Atomics.wait(hdr, 0, 0);
+        }
     }
     var len = Atomics.load(hdr, 1);
     if (len > buflen) len = buflen;
@@ -154,9 +164,17 @@ METHOD(socket_t, wasm_receive, status_t,
         return FAILED;
     }
 
-    len = wasm_net_receive(buf, WASM_PACKET_MAX,
-                           &src_ip, &src_port,
-                           &dst_ip, &dst_port);
+    for (;;)
+    {
+        len = wasm_net_receive(buf, WASM_PACKET_MAX,
+                               &src_ip, &src_port,
+                               &dst_ip, &dst_port, wasm_tick_poll_ms());
+        if (len != -1)
+        {
+            break;
+        }
+        wasm_tick();    /* poll timeout: run timed work, then keep waiting */
+    }
     if (len <= 0)
     {
         free(buf);

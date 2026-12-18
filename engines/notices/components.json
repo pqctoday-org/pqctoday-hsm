@@ -37,11 +37,11 @@
     },
     "openssl": {
       "name": "OpenSSL",
-      "version": "3.6.3",
+      "version": "3.5.10",
       "license": "Apache-2.0",
       "copyright": ["Copyright (c) 1998-2026 The OpenSSL Project Authors"],
-      "source": "https://www.openssl.org/source/openssl-3.6.3.tar.gz (SHA-256 243a86649cf6f23eeb6a2ff2456e09e5d77dd9018a54d3d96b0c6bdd6ba6c7f1), unmodified; built by scripts/build-openssl-wasm.sh",
-      "licenseFiles": ["engines/notices/texts/openssl-3.6.3/LICENSE.txt"]
+      "source": "https://www.openssl.org/source/openssl-3.5.10.tar.gz (SHA-256 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03), unmodified; built by scripts/build-openssl-wasm.sh",
+      "licenseFiles": ["engines/notices/texts/openssl-3.5.10/LICENSE.txt"]
     },
     "hash-sigs": {
       "name": "hash-sigs (HSS/LMS), PQC Today fork of cisco/hash-sigs",
@@ -75,22 +75,25 @@
     },
     "openssh": {
       "name": "OpenSSH portable",
-      "version": "10.3p1 (tag V_10_3_P1, commit 2d98db98331803cbb820211b2fb0d31a6e71e58e)",
-      "license": "LicenseRef-OpenSSH (BSD-style and ISC terms, see the text)",
-      "copyright": ["Tatu Ylonen, the OpenBSD project and the other authors named in the licence text"],
+      "version": "10.6p2 (tag V_10_6_P2, commit d449e662b6b8b8cb20e852d8084c269af1c5e8f1)",
+      "license": "LicenseRef-OpenSSH (BSD-style and ISC terms, see the text); bundled libcrux code is MIT",
+      "copyright": [
+        "Tatu Ylonen, the OpenBSD project and the other authors named in the licence text",
+        "Copyright (c) 2024 Cryspen (libcrux ML-KEM and ML-DSA code bundled in OpenSSH as libcrux_internal.h, MIT)"
+      ],
       "source": "https://github.com/openssh/openssh-portable",
-      "modified": "ML-DSA and SLH-DSA key types and PKCS#11 signing, by PQC Today, LLC; see openssh-pkcs11/NOTICE",
-      "licenseFiles": ["openssh-pkcs11/LICENSE", "openssh-pkcs11/NOTICE"]
+      "modified": "ML-DSA and SLH-DSA key types and PKCS#11 signing, and PKCS#11 signing for the ssh-mldsa44-ed25519 key type, by PQC Today, LLC; see openssh-pkcs11/NOTICE",
+      "licenseFiles": ["openssh-pkcs11/LICENSE", "openssh-pkcs11/NOTICE", "engines/notices/texts/openssh-libcrux/LICENSE-MIT.txt"]
     },
     "strongswan": {
       "name": "strongSwan",
-      "version": "6.0.5",
+      "version": "6.2.0",
       "license": "GPL-2.0-or-later (with strongSwan's OpenSSL linking exception)",
       "copyright": ["The strongSwan authors and secunet Security Networks AG, see the headers of the source files"],
-      "source": "https://download.strongswan.org/strongswan-6.0.5.tar.bz2 (SHA-256 437460893655d6cfbc2def79d2da548cb5175b865520c507201ab2ec2e7895d9)",
-      "modified": "PQC Today, LLC patches: strongswan-6.0.5-pqc.patch, strongswan-6.0.5-wasm.patch, the strongswan-pkcs11/ plugin and strongswan-wasm-shims/, applied by scripts/build-strongswan-wasm.sh",
-      "sourceOffer": "Complete corresponding source: the strongSwan 6.0.5 tarball above plus {repo}/tree/{commit} (patches, plugin, shims and build script). It stays available there, and on request from PQC Today, LLC, for at least three years after this bundle is published.",
-      "licenseFiles": ["strongswan-pkcs11/COPYING", "engines/notices/texts/strongswan-6.0.5/LICENSE", "strongswan-pkcs11/NOTICE"]
+      "source": "https://download.strongswan.org/strongswan-6.2.0.tar.bz2 (SHA-256 d67e527b9d5c4293e5f018e58736e2617f51a2c1761665ca1b6ff34cf3a0421c)",
+      "modified": "PQC Today, LLC patches: strongswan-6.2.0-pqc.patch, strongswan-6.2.0-wasm.patch, the strongswan-pkcs11/ plugin and strongswan-wasm-shims/, applied by scripts/build-strongswan-wasm.sh",
+      "sourceOffer": "Complete corresponding source: the strongSwan 6.2.0 tarball above plus {repo}/tree/{commit} (patches, plugin, shims and build script). It stays available there, and on request from PQC Today, LLC, for at least three years after this bundle is published.",
+      "licenseFiles": ["strongswan-pkcs11/COPYING", "engines/notices/texts/strongswan-6.2.0/LICENSE", "strongswan-pkcs11/NOTICE"]
     },
     "pkcs11-provider": {
       "name": "pkcs11-provider (OpenSSL 3 provider), PQC Today fork",
@@ -103,12 +106,12 @@
     },
     "openssl-cli": {
       "name": "OpenSSL, library and openssl command-line tool",
-      "version": "3.6.3",
+      "version": "4.1.1",
       "license": "Apache-2.0",
       "copyright": ["Copyright (c) 1998-2026 The OpenSSL Project Authors"],
-      "source": "https://www.openssl.org/source/openssl-3.6.3.tar.gz (SHA-256 243a86649cf6f23eeb6a2ff2456e09e5d77dd9018a54d3d96b0c6bdd6ba6c7f1); built with its apps by scripts/build-openssl-studio-wasm.sh",
-      "modified": "apps/openssl.c changed by PQC Today, LLC to register pkcs11-provider at start-up; see wasm/openssl-studio/patches/0001-apps_startup-register-pkcs11-provider.patch",
-      "licenseFiles": ["engines/notices/texts/openssl-3.6.3/LICENSE.txt"]
+      "source": "https://www.openssl.org/source/openssl-4.1.1.tar.gz (SHA-256 cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62); built with its apps by scripts/build-openssl-studio-wasm.sh",
+      "modified": "apps/openssl.c changed by PQC Today, LLC to register pkcs11-provider at start-up (wasm/openssl-studio/patches/0001-apps_startup-register-pkcs11-provider.patch), and the CMP code changed to accept ML-KEM encrypted-certificate proof of possession (wasm/openssl-studio/patches/0002-cmp-encrypted-certificate-popo.patch)",
+      "licenseFiles": ["engines/notices/texts/openssl-4.1.1/LICENSE.txt"]
     },
     "openssl-studio-shims": {
       "name": "OpenSSL Studio shims (TLS, CMP and CMS simulators, static PKCS#11 binding)",
@@ -116,7 +119,7 @@
       "license": "AGPL-3.0-only",
       "copyright": ["Copyright (c) 2026 PQC Today, LLC"],
       "source": "wasm/openssl-studio/ in this repository (see its README.md)",
-      "sourceOffer": "Complete corresponding source: {repo}/tree/{commit} (shims, OpenSSL patch and build script) plus the OpenSSL 3.6.3 tarball and the pkcs11-provider source named in this file. It stays available there, and on request from PQC Today, LLC, for at least three years after this bundle is published.",
+      "sourceOffer": "Complete corresponding source: {repo}/tree/{commit} (shims, OpenSSL patch and build script) plus the OpenSSL 4.1.1 tarball and the pkcs11-provider source named in this file. It stays available there, and on request from PQC Today, LLC, for at least three years after this bundle is published.",
       "licenseFiles": ["wasm/openssl-studio/LICENSES/AGPL-3.0-only.txt"]
     }
   },

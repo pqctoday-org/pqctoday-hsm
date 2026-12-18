@@ -8,6 +8,55 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **`openssh-pkcs11`: OpenSSH base moved from 10.3p1 to 10.6p2.** The ML-DSA
+  and SLH-DSA patches applied unchanged. The connector now also signs
+  OpenSSH's own composite key `ssh-mldsa44-ed25519` on the token (two token
+  keys, one `C_Sign` each, paired by the connector's own `CKA_ID` convention;
+  stock OpenSSH signs this key in software only), and the WASM handshake
+  reports the KEX and host-key names OpenSSH actually negotiated. New tests
+  cover the composite key and the `sntrup761x25519-sha512` key exchange.
+  Details: `openssh-pkcs11/CHANGELOG.md`.
+- **The C++ engine now gets Classic McEliece from the Rust implementation instead of liboqs.** The Rust engine already
+  carries all ten parameter sets (`classic-mceliece-multi`); the C++ engine calls that same code through a small C
+  interface (`rust/mceliece-capi`, four functions) built with cargo during the CMake build, so liboqs, its git
+  submodule and its CMake options are gone. Keys, ciphertexts and the PKCS#11 surface are unchanged and all ten sets
+  are kept; the official known-answer vectors still match for all ten (100 of 100) and the two engines still
+  interoperate in both directions. Randomness comes from the engine's OpenSSL DRBG; lengths are checked before any
+  memory is touched and failures zeroise their outputs. A Rust toolchain is now needed to build the native C++ engine;
+  `-DWITH_MCELIECE_RUST=OFF` builds it without Classic McEliece (the two mechanisms are then not advertised). The
+  WebAssembly C++ build is always without it, and now also leaves the two mechanisms out of its list instead of
+  listing them with nothing behind them. The `oqs` test-only checker in the Rust unit tests stays, labelled as such.
+- **The engines now build on OpenSSL 3.5.10 (the long-term-support line) instead of 3.6.3.** OpenSSL 3.6 reached
+  end of life on 2026-11-01 and no longer gets security fixes; 3.5 is supported until April 2030 and has every
+  post-quantum algorithm the engines use (ML-KEM, ML-DSA, SLH-DSA, the ML-KEM hybrid TLS groups, KMAC, AES-GCM-SIV).
+  The C++ engine and its browser build are rebuilt against 3.5.10; the pinned source
+  checksum and licence notice follow. What 3.5 lacks is used only by tests or optional extras: the OpenSSL provider
+  no longer offers the NIST security-category and KEM recipient-info key parameters (they return automatically on
+  an OpenSSL that has them), and one OpenSSL-only test helper is skipped. The HSS/LMS signature cross-check keeps
+  running against a separate OpenSSL 3.6.5 built only for that test; it is end of life, never linked into an engine
+  and never shipped.
+- **The OpenSSL Studio bundle builds on OpenSSL 4.1.1, separate from the other engines.** The ML-KEM
+  encrypted-certificate key update (added in 0.33.0) needs CMS KEMRecipientInfo, which OpenSSL 3.5 does not have
+  and 4.1 does. The bundle carries its own pinned 4.1.1 source (own checksum, own licence text, checked against the
+  tarball) and compiles its pkcs11-provider against it; every other engine stays on 3.5.10. The two OpenSSL
+  patches were re-based for 4.x, and the C shims now read ASN.1 strings through accessors, as OpenSSL 4 made
+  them opaque. All 20 encrypted-certificate cases pass on the patched 4.1.1 tree (see
+  `wasm/openssl-studio/README.md`).
+
+### Added
+
+- **The strongSwan IKEv2 engine is now strongSwan 6.2.0 (was 6.0.5).** ML-DSA and ML-KEM are native in 6.2.0, so
+  the engine's own patch shrinks to SLH-DSA. New in the engine: composite ML-DSA signatures (an ML-DSA key plus an
+  ECDSA, RSA or Ed25519 key, 18 variants); key and self-signed certificate generation for them inside the engine
+  (`wasm_gen_composite`); post-quantum pre-shared keys (PPK); and timed IKE and CHILD SA rekeying. The composite
+  private key is held by the engine's daemon, not by the PKCS#11 token, because the strongSwan composite plugin
+  cannot use a token key; composite end-entity certificates carry no SubjectKeyIdentifier (the 6.2.0 certificate
+  builder cannot add one without breaking the key-usage check), so peers are identified by key fingerprint. The
+  default maximum IKE packet size is raised to 200000 so ML-DSA-87, SLH-DSA and large composite certificates
+  complete. A two-peer handshake test (35 scenarios) and a plugin check are part of the local gate (`--strongswan`).
+
 ## [0.33.0] — 2026-11-14
 
 Engine files: engines-7 (`openssl-pkcs11-a013c43c.tar.gz`, built from `a013c43c6`).

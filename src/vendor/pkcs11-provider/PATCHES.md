@@ -19,7 +19,9 @@ signatures; composite (ML-DSA plus classical) signatures and their TLS
 signature algorithms; ML-KEM TLS groups; X25519/X448 key exchange; HMAC, CMAC,
 KMAC and AES-GMAC as EVP_MAC; PBKDF2 and SP 800-108 KDFs; AES Key Wrap,
 AES-XTS and ChaCha20 ciphers; a CMake build next to meson; fixes for
-softhsmv3 and OpenSSL 3.6/4.x. `git log -- src/vendor/pkcs11-provider` in this
+softhsmv3 and OpenSSL 3.5/3.6/4.x (2026-12: the security-category and KEM-recipient-info
+key parameters are wrapped in `#ifdef` on their own macros, so the provider builds on
+OpenSSL 3.5 and offers them again automatically on a release that defines them). `git log -- src/vendor/pkcs11-provider` in this
 repository gives every change, its date and its reason.
 
 Modified upstream files: `BUILD.md`, `README.md`, `meson.build`, `meson_options.txt`, `src/cipher.c`, `src/cipher.h`, `src/decoder.c`, `src/decoder.h`, `src/digests.c`, `src/encoder.c`, `src/encoder.h`, `src/exchange.c`, `src/interface.c`, `src/interface.gen.c`, `src/interface.h`, `src/interface.pre`, `src/kdf.c`, `src/kdf.h`, `src/keymgmt.c`, `src/keymgmt.h`, `src/meson.build`, `src/objects.c`, `src/objects.h`, `src/pkcs11.h`, `src/provider.c`, `src/provider.h`, `src/provider.map`, `src/sig/eddsa.c`, `src/sig/internal.h`, `src/sig/mldsa.c`, `src/sig/signature.c`, `src/sig/signature.h`, `src/skeymgmt.c`, `src/store.c`, `src/tls.c`.

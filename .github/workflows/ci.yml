@@ -8,11 +8,11 @@ on:
 
 jobs:
   build:
-    name: Build & Test (Ubuntu 24.04 / OpenSSL 3.6.3)
+    name: Build & Test (Ubuntu 24.04 / OpenSSL 3.5.10)
     runs-on: ubuntu-24.04
     env:
-      PKG_CONFIG_PATH: /opt/openssl-3.6/lib64/pkgconfig:/opt/openssl-3.6/lib/pkgconfig
-      LD_LIBRARY_PATH: /opt/openssl-3.6/lib64:/opt/openssl-3.6/lib
+      PKG_CONFIG_PATH: /opt/openssl-3.5/lib64/pkgconfig:/opt/openssl-3.5/lib/pkgconfig
+      LD_LIBRARY_PATH: /opt/openssl-3.5/lib64:/opt/openssl-3.5/lib
 
     steps:
       - uses: actions/checkout@v4
@@ -28,12 +28,17 @@ jobs:
 
       - uses: ./.github/actions/setup-openssl
 
+      # Classic McEliece is built with cargo (rust/mceliece-capi). The runner image
+      # carries a Rust toolchain; fail here, with a clear message, if that changes.
+      - name: Rust toolchain present (needed for Classic McEliece)
+        run: cargo --version
+
       - name: CMake configure
         run: |
           cmake -B build \
             -DCMAKE_BUILD_TYPE=Debug \
             -DBUILD_TESTS=ON \
-            -DOPENSSL_ROOT_DIR=/opt/openssl-3.6
+            -DOPENSSL_ROOT_DIR=/opt/openssl-3.5
 
       - name: Build
         run: cmake --build build -j$(nproc)
@@ -133,10 +138,10 @@ jobs:
         # (stock 3.0.x answers "command not supported"); LD_LIBRARY_PATH is
         # required because that openssl is built `shared`. Scoping matters:
         # job-wide, these two leaked into "Run KMIP tests" and paired a 3.0.13
-        # binary with 3.6.3 libraries — see the job-level env comment.
+        # binary with 3.5.10 libraries — see the job-level env comment.
         env:
-          OPENSSL_BIN: /opt/openssl-3.6/bin/openssl
-          LD_LIBRARY_PATH: /opt/openssl-3.6/lib64:/opt/openssl-3.6/lib
+          OPENSSL_BIN: /opt/openssl-3.5/bin/openssl
+          LD_LIBRARY_PATH: /opt/openssl-3.5/lib64:/opt/openssl-3.5/lib
         run: cd rust && RUST_MIN_STACK=134217728 cargo test
       - name: Run KMIP tests
         # Same RUST_MIN_STACK need as the engine tests above — this crate
@@ -150,19 +155,19 @@ jobs:
         # ubuntu-24.04's stock 3.0.13 (which predates ML-KEM) it skipped
         # silently, so this repo's PQC interop claim had NO CI evidence behind
         # it at all. Both PATH and LD_LIBRARY_PATH are pointed at the same
-        # 3.6.3 build so the binary and its libraries MATCH: supplying only
-        # LD_LIBRARY_PATH previously paired a 3.0.13 binary with 3.6.3
+        # 3.5.10 build so the binary and its libraries MATCH: supplying only
+        # LD_LIBRARY_PATH previously paired a 3.0.13 binary with 3.5.10
         # libcrypto and failed all 4 interop tests outright. `openssl version`
         # runs first so the log always records which build was actually used.
         env:
-          LD_LIBRARY_PATH: /opt/openssl-3.6/lib64:/opt/openssl-3.6/lib
+          LD_LIBRARY_PATH: /opt/openssl-3.5/lib64:/opt/openssl-3.5/lib
           # Turns a silent skip into a hard failure: if the openssl on PATH
           # ever loses ML-KEM support again (cache miss, version bump, PATH
           # change), these interop tests must FAIL rather than quietly assert
           # nothing and still show green. See openssl_supports_mlkem768().
           REQUIRE_PQC_INTEROP: "1"
         run: |
-          export PATH="/opt/openssl-3.6/bin:$PATH"
+          export PATH="/opt/openssl-3.5/bin:$PATH"
           openssl version
           cd kmip && RUST_MIN_STACK=134217728 cargo test --quiet
 

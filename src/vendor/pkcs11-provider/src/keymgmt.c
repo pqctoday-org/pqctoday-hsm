@@ -3063,6 +3063,7 @@ static int p11prov_mldsa_get_params(void *keydata, OSSL_PARAM params[])
             return ret;
         }
     }
+#ifdef OSSL_PKEY_PARAM_SECURITY_CATEGORY
     p = OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_SECURITY_CATEGORY);
     if (p) {
         /* Phase 4 R20 (F36-5): NIST claimed security category, FIPS 204
@@ -3087,6 +3088,7 @@ static int p11prov_mldsa_get_params(void *keydata, OSSL_PARAM params[])
             return ret;
         }
     }
+#endif /* OSSL_PKEY_PARAM_SECURITY_CATEGORY */
     p = OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_MAX_SIZE);
     if (p) {
         int sigsize = 0;
@@ -3148,7 +3150,9 @@ static const OSSL_PARAM *p11prov_mldsa_gettable_params(void *provctx)
         OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PUB_KEY, NULL, 0),
         OSSL_PARAM_int(OSSL_PKEY_PARAM_BITS, NULL),
         OSSL_PARAM_int(OSSL_PKEY_PARAM_SECURITY_BITS, NULL),
+#ifdef OSSL_PKEY_PARAM_SECURITY_CATEGORY
         OSSL_PARAM_int(OSSL_PKEY_PARAM_SECURITY_CATEGORY, NULL),
+#endif
         OSSL_PARAM_int(OSSL_PKEY_PARAM_MAX_SIZE, NULL),
         OSSL_PARAM_utf8_string(OSSL_PKEY_PARAM_MANDATORY_DIGEST, NULL, 0),
         OSSL_PARAM_END,
@@ -3703,6 +3707,7 @@ static int p11prov_slhdsa_get_params(void *keydata, OSSL_PARAM params[])
             return ret;
         }
     }
+#ifdef OSSL_PKEY_PARAM_SECURITY_CATEGORY
     p = OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_SECURITY_CATEGORY);
     if (p) {
         /* Phase 4 R20 (F36-5): NIST claimed security category, FIPS 205
@@ -3738,6 +3743,7 @@ static int p11prov_slhdsa_get_params(void *keydata, OSSL_PARAM params[])
             return ret;
         }
     }
+#endif /* OSSL_PKEY_PARAM_SECURITY_CATEGORY */
     p = OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_MAX_SIZE);
     if (p) {
         int sigsize = 0;
@@ -3814,7 +3820,9 @@ static const OSSL_PARAM *p11prov_slhdsa_gettable_params(void *provctx)
         OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PUB_KEY, NULL, 0),
         OSSL_PARAM_int(OSSL_PKEY_PARAM_BITS, NULL),
         OSSL_PARAM_int(OSSL_PKEY_PARAM_SECURITY_BITS, NULL),
+#ifdef OSSL_PKEY_PARAM_SECURITY_CATEGORY
         OSSL_PARAM_int(OSSL_PKEY_PARAM_SECURITY_CATEGORY, NULL),
+#endif
         OSSL_PARAM_int(OSSL_PKEY_PARAM_MAX_SIZE, NULL),
         OSSL_PARAM_utf8_string(OSSL_PKEY_PARAM_MANDATORY_DIGEST, NULL, 0),
         OSSL_PARAM_END,

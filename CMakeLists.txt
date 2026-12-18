@@ -17,20 +17,21 @@ option(ENABLE_PEDANTIC "Enable pedantic compile mode" OFF)
 option(ENABLE_STRICT "Enable strict compile mode" ON)
 option(ENABLE_STATIC "Build static libraries" ON)
 option(WITH_OBJECTSTORE_BACKEND_DB "Build with object store backend database (SQLite3)" OFF)
-# Classic McEliece (BSI TR-02102-1 §2.4.2) has no OpenSSL-EVP route — oqs-provider
-# dropped it in 0.8.0+ (open-quantum-safe/oqs-provider discussion #646) — so the C++
-# engine calls liboqs's own C API directly, the first non-OpenSSL crypto dependency
-# in this engine (a documented, deliberate exception to the EVP-only rule; see
-# docs/implementation-plan-classic-mceliece-all-parameter-sets-2026-09-08.md §5.1,
-# decision D-2). Off by default under Emscripten (D-4): liboqs is not cross-compiled
-# for wasm here, so the C++ wasm build never advertises McEliece.
-option(WITH_LIBOQS "Link liboqs for Classic McEliece (no OpenSSL EVP route exists)" ON)
+# Classic McEliece (BSI TR-02102-1 §2.4.2) has no OpenSSL-EVP route (oqs-provider
+# dropped it in 0.8.0+, open-quantum-safe/oqs-provider discussion #646). The C++
+# engine therefore calls the pure-Rust classic-mceliece-multi crate (the same code
+# the Rust engine carries) through a four-function C ABI, rust/mceliece-capi, built
+# with cargo into a static library. This makes cargo a build prerequisite; use
+# -DWITH_MCELIECE_RUST=OFF to build the engine without Classic McEliece (it then
+# does not advertise the two mechanisms). Always off under Emscripten (D-4).
+# Replaced liboqs on 2026-12-18.
+option(WITH_MCELIECE_RUST "Classic McEliece via rust/mceliece-capi (needs cargo)" ON)
 
 if(EMSCRIPTEN AND WITH_OBJECTSTORE_BACKEND_DB)
     set(WITH_OBJECTSTORE_BACKEND_DB OFF CACHE BOOL "Force disabled for WebAssembly backend" FORCE)
 endif()
-if(EMSCRIPTEN AND WITH_LIBOQS)
-    set(WITH_LIBOQS OFF CACHE BOOL "Force disabled for WebAssembly backend (D-4)" FORCE)
+if(EMSCRIPTEN AND WITH_MCELIECE_RUST)
+    set(WITH_MCELIECE_RUST OFF CACHE BOOL "Force disabled for WebAssembly backend (D-4)" FORCE)
 endif()
 
 # ECC and EdDSA are always enabled — required for PQC roadmap.
@@ -110,23 +111,43 @@ if(OPENSSL_VERSION VERSION_LESS "3.5.0")
 endif()
 include(GenerateExportHeader)
 
-# ---- liboqs (Classic McEliece — D-2) -----------------------------------------
+# ---- Classic McEliece (Rust, rust/mceliece-capi) ---------------------------
 #
-# Cache variables set BEFORE add_subdirectory so liboqs's own CMakeLists.txt
-# (which reads them as ordinary cache variables, not arguments) picks them up.
-# Exact identifiers and settings confirmed by two standalone spike builds (P0-2,
-# container x86_64 and native macOS arm64) before this add_subdirectory call was
-# ever written — both produced a working liboqs.a with exactly the 10 requested
-# KEMs enabled and zero build warnings in McEliece's own sources.
-if(WITH_LIBOQS)
-    set(OQS_BUILD_ONLY_LIB ON CACHE BOOL "" FORCE)
-    set(OQS_USE_OPENSSL ON CACHE BOOL "" FORCE)
-    # AVX2 + runtime CPU detection in one binary, matching the P0-2 spike.
-    set(OQS_DIST_BUILD ON CACHE BOOL "" FORCE)
-    set(OQS_MINIMAL_BUILD
-        "KEM_classic_mceliece_348864;KEM_classic_mceliece_348864f;KEM_classic_mceliece_460896;KEM_classic_mceliece_460896f;KEM_classic_mceliece_6688128;KEM_classic_mceliece_6688128f;KEM_classic_mceliece_6960119;KEM_classic_mceliece_6960119f;KEM_classic_mceliece_8192128;KEM_classic_mceliece_8192128f"
-        CACHE STRING "" FORCE)
-    add_subdirectory(src/lib/crypto/oqs/liboqs EXCLUDE_FROM_ALL)
+# cargo builds a static library from rust/mceliece-capi (which depends on the
+# in-repo rust/classic-mceliece-multi). --locked: the committed Cargo.lock is the
+# reviewed dependency set. The first build needs the crates.io registry (or a
+# warm cargo cache); nothing prebuilt is stored in the repository.
+if(WITH_MCELIECE_RUST)
+    find_program(CARGO_EXECUTABLE cargo)
+    if(NOT CARGO_EXECUTABLE)
+        message(FATAL_ERROR
+            "Classic McEliece (WITH_MCELIECE_RUST=ON, the default) is built with cargo, "
+            "but no 'cargo' was found in PATH. Install a Rust toolchain (https://rustup.rs) "
+            "or configure with -DWITH_MCELIECE_RUST=OFF to build the engine without "
+            "Classic McEliece.")
+    endif()
+    set(MCELIECE_CAPI_DIR "${CMAKE_SOURCE_DIR}/rust/mceliece-capi")
+    set(MCELIECE_CARGO_TARGET "${CMAKE_BINARY_DIR}/mceliece-capi-target")
+    set(MCELIECE_CAPI_LIB "${MCELIECE_CARGO_TARGET}/release/libmceliece_capi.a")
+    file(GLOB_RECURSE MCELIECE_CAPI_SOURCES CONFIGURE_DEPENDS
+        "${MCELIECE_CAPI_DIR}/src/*.rs" "${CMAKE_SOURCE_DIR}/rust/classic-mceliece-multi/src/*.rs")
+    add_custom_command(
+        OUTPUT "${MCELIECE_CAPI_LIB}"
+        COMMAND ${CMAKE_COMMAND} -E env "CARGO_TARGET_DIR=${MCELIECE_CARGO_TARGET}"
+                ${CARGO_EXECUTABLE} build --release --locked
+                --manifest-path "${MCELIECE_CAPI_DIR}/Cargo.toml"
+        DEPENDS ${MCELIECE_CAPI_SOURCES}
+                "${MCELIECE_CAPI_DIR}/Cargo.toml" "${MCELIECE_CAPI_DIR}/Cargo.lock"
+                "${CMAKE_SOURCE_DIR}/rust/classic-mceliece-multi/Cargo.toml"
+        COMMENT "cargo build mceliece-capi (Classic McEliece, Rust)"
+        VERBATIM)
+    add_custom_target(mceliece_capi_build DEPENDS "${MCELIECE_CAPI_LIB}")
+    add_library(mceliece_capi STATIC IMPORTED GLOBAL)
+    set_target_properties(mceliece_capi PROPERTIES
+        IMPORTED_LOCATION "${MCELIECE_CAPI_LIB}"
+        INTERFACE_INCLUDE_DIRECTORIES "${MCELIECE_CAPI_DIR}/include"
+        INTERFACE_LINK_LIBRARIES "${CMAKE_DL_LIBS};pthread;m")
+    add_dependencies(mceliece_capi mceliece_capi_build)
 endif()
 
 # ---- Object Store -----------------------------------------------------------
@@ -186,6 +207,14 @@ if(EMSCRIPTEN)
     add_subdirectory(src/lib)
 else()
     add_subdirectory(src)
+endif()
+
+# C ABI of the Rust Classic McEliece code: sizes, round trips for all ten sets,
+# implicit rejection, wrong-length and RNG-failure negative cases.
+if(WITH_MCELIECE_RUST AND BUILD_TESTS)
+    add_executable(mceliece_capi_test tests/test_mceliece_capi.c)
+    target_link_libraries(mceliece_capi_test mceliece_capi)
+    add_test(NAME mceliece_capi COMMAND mceliece_capi_test)
 endif()
 
 if(NOT EMSCRIPTEN AND BUILD_TESTS)
@@ -264,14 +293,44 @@ if(NOT EMSCRIPTEN AND BUILD_TESTS)
     target_link_libraries(dump_int_param ${OPENSSL_LIBRARIES})
 
     # lms-xdr-verify: phase-4 R9 test helper. Verifies an HSS-token-signed
-    # signature using OpenSSL 3.6.3's own native LMS implementation,
+    # signature using OpenSSL's own native LMS implementation,
     # independent of the pkcs11-provider and the engine — see the file's
     # own header comment for why the openssl CLI can't reach this path
     # (the "xdr" LMS decoder has no PEM/DER auto-detect entry) and why two
     # HSS-vs-bare-LMS wire-format strips are needed first. Driven by T24.
-    add_executable(lms_xdr_verify scripts/lms-xdr-verify.c)
-    target_include_directories(lms_xdr_verify PRIVATE ${OPENSSL_INCLUDE_DIR})
-    target_link_libraries(lms_xdr_verify ${OPENSSL_LIBRARIES})
+    #
+    # TEST-ONLY CHECKER ON AN END-OF-LIFE LINE. The engines and provider use
+    # OpenSSL 3.5 (long-term support), which has no LMS. Native LMS arrived in
+    # 3.6 (off by default, needs `enable-lms`). So this one target links a
+    # SEPARATE OpenSSL 3.6.5 built with enable-lms under its own prefix
+    # (scripts/gate-container/openssl-lms-oracle.sh, /opt/openssl-lms-oracle),
+    # selected with -DLMS_ORACLE_ROOT=<prefix>. It is never linked into an
+    # engine, the provider or any shipped bundle. Without LMS_ORACLE_ROOT the
+    # target is not built and the LMS cross-check cannot run (the gate fails
+    # loudly instead of passing without it).
+    set(LMS_ORACLE_ROOT "" CACHE PATH
+        "Prefix of the test-only OpenSSL 3.6 built with enable-lms (LMS checker); empty = no LMS checker")
+    if(LMS_ORACLE_ROOT)
+        find_library(LMS_ORACLE_CRYPTO NAMES crypto
+                     HINTS ${LMS_ORACLE_ROOT}/lib ${LMS_ORACLE_ROOT}/lib64
+                     NO_DEFAULT_PATH)
+        if(NOT LMS_ORACLE_CRYPTO OR NOT EXISTS ${LMS_ORACLE_ROOT}/include/openssl/evp.h)
+            message(FATAL_ERROR "LMS_ORACLE_ROOT=${LMS_ORACLE_ROOT} has no libcrypto/headers")
+        endif()
+        get_filename_component(LMS_ORACLE_LIBDIR ${LMS_ORACLE_CRYPTO} DIRECTORY)
+        add_executable(lms_xdr_verify scripts/lms-xdr-verify.c)
+        # The oracle's headers must win over the 3.5 headers used elsewhere.
+        target_include_directories(lms_xdr_verify BEFORE PRIVATE ${LMS_ORACLE_ROOT}/include)
+        target_link_libraries(lms_xdr_verify ${LMS_ORACLE_CRYPTO})
+        # DT_RPATH (not RUNPATH) so the oracle's libcrypto.so.3 is found even
+        # when LD_LIBRARY_PATH points at the 3.5 build, as the harness sets it.
+        set_target_properties(lms_xdr_verify PROPERTIES
+            BUILD_RPATH ${LMS_ORACLE_LIBDIR} SKIP_BUILD_RPATH OFF)
+        target_link_options(lms_xdr_verify PRIVATE -Wl,--disable-new-dtags)
+        message(STATUS "lms_xdr_verify: LMS checker = ${LMS_ORACLE_CRYPTO} (test-only, not an engine dependency)")
+    else()
+        message(STATUS "lms_xdr_verify: NOT built (set -DLMS_ORACLE_ROOT=<OpenSSL 3.6 with enable-lms prefix> for the LMS cross-check)")
+    endif()
 
     # hss-pubkey-dump: phase-4 R9 test helper — raw CKA_VALUE export for a
     # token's HSS public key via direct PKCS#11 calls (no SPKI encoder
@@ -350,9 +409,21 @@ if(NOT EMSCRIPTEN AND BUILD_TESTS)
     # ever exporting the intermediate key material. Plain OpenSSL linking
     # (loads pkcs11-provider at runtime like any application), no
     # provider-internal symbols needed.
-    add_executable(skey_flow_probe scripts/skey-flow-probe.c)
-    target_include_directories(skey_flow_probe PRIVATE ${OPENSSL_INCLUDE_DIR})
-    target_link_libraries(skey_flow_probe ${OPENSSL_LIBRARIES})
+    # Built only if the OpenSSL in use really has EVP_KDF_derive_SKEY (a
+    # feature check, not a version test): OpenSSL 3.5 has EVP_SKEY but not the
+    # derive-to-SKEY KDF calls (added in 3.6). The gate reports the probe's
+    # cases as SKIPPED with this reason, never as passed.
+    include(CheckSymbolExists)
+    set(CMAKE_REQUIRED_INCLUDES ${OPENSSL_INCLUDE_DIR})
+    check_symbol_exists(EVP_KDF_derive_SKEY "openssl/kdf.h" HAVE_EVP_KDF_DERIVE_SKEY)
+    unset(CMAKE_REQUIRED_INCLUDES)
+    if(HAVE_EVP_KDF_DERIVE_SKEY)
+        add_executable(skey_flow_probe scripts/skey-flow-probe.c)
+        target_include_directories(skey_flow_probe PRIVATE ${OPENSSL_INCLUDE_DIR})
+        target_link_libraries(skey_flow_probe ${OPENSSL_LIBRARIES})
+    else()
+        message(STATUS "skey_flow_probe: SKIPPED — OpenSSL ${OPENSSL_VERSION} has no EVP_KDF_derive_SKEY (3.6+)")
+    endif()
 
     # shake-sign-probe: phase-8 R38 test helper — drives EVP_DigestSign*
     # directly with a SHAKE128/256 digest name, bypassing the openssl(1)

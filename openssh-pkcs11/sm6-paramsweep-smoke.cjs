@@ -7,14 +7,9 @@
 // only takes effect before __wrap_main runs), so this drives one factory()
 // call per parameter set rather than sm1/sm5's single run.
 //
-// NOTE: this environment has no Emscripten toolchain (emcc), so this harness
-// has been written but NOT executed here. It was instead verified via a
-// native (non-WASM) port of the same drive_kex()/do_userauth() logic --
-// native_paramsweep_test.c, run against the real native softhsmv3 build --
-// which exercised all 11 of the same parameter sets end-to-end with the same
-// KAT-length assertions this file uses. See CHANGELOG.md for that run's
-// full results and byte-size sources. This file should be run for real the
-// next time dist/ is rebuilt with emcc available, per STATUS.md.
+// First executed for real on 2026-12-18 against the OpenSSH 10.6p2 build
+// (Emscripten 6.0.4): 11/11 pass. Before that it had only been checked through
+// the native port, native_paramsweep_test.c (see CHANGELOG.md).
 const path = require('path')
 const assert = require('assert')
 const SERVER_JS = path.join(__dirname, 'dist', 'openssh-server.js')

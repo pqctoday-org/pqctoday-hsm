@@ -5,7 +5,8 @@
  *
  * Copyright (C) secunet Security Networks AG
  *
- * Modified by PQC Today, LLC, 2026: ML-DSA, SLH-DSA, Ed448 and Ed25519 public keys and verification.
+ * Modified by PQC Today, LLC, 2026: SLH-DSA, Ed448 and Ed25519 public keys on
+ * the token (ML-DSA is handled upstream since strongSwan 6.2.0).
  *
  * This program is free software; you can redistribute it and/or modify it
  * under the terms of the GNU General Public License as published by the
@@ -26,7 +27,6 @@
 
 #include <asn1/oid.h>
 #include <asn1/asn1.h>
-#include <asn1/asn1_parser.h>
 #include <utils/debug.h>
 
 typedef struct private_pkcs11_public_key_t private_pkcs11_public_key_t;
@@ -119,74 +119,22 @@ static bool keylen_from_ecparams(chunk_t ecparams, size_t *keylen)
 }
 
 /**
- * ASN.1 definition of a subjectPublicKeyInfo structure when used with ECDSA
- * we currently only support named curves.
- */
-static const asn1Object_t pkinfoObjects[] = {
-	{ 0, "subjectPublicKeyInfo",	ASN1_SEQUENCE,		ASN1_NONE	}, /* 0 */
-	{ 1,   "algorithmIdentifier",	ASN1_SEQUENCE,		ASN1_NONE	}, /* 1 */
-	{ 2,     "algorithm",			ASN1_OID,			ASN1_BODY	}, /* 2 */
-	{ 2,     "namedCurve",			ASN1_OID,			ASN1_RAW	}, /* 3 */
-	{ 1,   "subjectPublicKey",		ASN1_BIT_STRING,	ASN1_BODY	}, /* 4 */
-	{ 0, "exit",					ASN1_EOC,			ASN1_EXIT	}
-};
-#define PKINFO_SUBJECT_PUBLIC_KEY_ALGORITHM		2
-#define PKINFO_SUBJECT_PUBLIC_KEY_NAMEDCURVE	3
-#define PKINFO_SUBJECT_PUBLIC_KEY				4
-
-/**
- * Extract the DER encoded Parameters and ECPoint from the given DER encoded
- * subjectPublicKeyInfo.
+ * Determine the key length from the parameters and prepare the ECPoint from
+ * the given input.
  * Memory for ecpoint is allocated.
  */
-static bool parse_ecdsa_public_key(chunk_t blob, chunk_t *ecparams,
+static bool parse_ecdsa_public_key(chunk_t blob, chunk_t params,
 								   chunk_t *ecpoint, size_t *keylen)
 {
-	asn1_parser_t *parser;
-	chunk_t object;
-	int objectID;
-	bool success = FALSE;
-
-	parser = asn1_parser_create(pkinfoObjects, blob);
-
-	while (parser->iterate(parser, &objectID, &object))
+	if (!blob.len || !params.len || !keylen_from_ecparams(params, keylen))
 	{
-		switch (objectID)
-		{
-			case PKINFO_SUBJECT_PUBLIC_KEY_ALGORITHM:
-			{
-				if (asn1_known_oid(object) != OID_EC_PUBLICKEY)
-				{
-					goto end;
-				}
-				break;
-			}
-			case PKINFO_SUBJECT_PUBLIC_KEY_NAMEDCURVE:
-			{
-				*ecparams = object;
-				if (!keylen_from_ecparams(object, keylen))
-				{
-					goto end;
-				}
-				break;
-			}
-			case PKINFO_SUBJECT_PUBLIC_KEY:
-			{
-				if (object.len > 0 && *object.ptr == 0x00)
-				{	/* skip initial bit string octet defining 0 unused bits */
-					object = chunk_skip(object, 1);
-				}
-				/* the correct way to encode an EC_POINT in PKCS#11 is as
-				 * ASN.1 octet string */
-				*ecpoint = asn1_wrap(ASN1_OCTET_STRING, "c", object);
-				break;
-			}
-		}
+		return FALSE;
 	}
-	success = parser->success(parser);
-end:
-	parser->destroy(parser);
-	return success;
+
+	/* the correct way to encode an EC_POINT in PKCS#11 is as
+	 * ASN.1 octet string */
+	*ecpoint = asn1_wrap(ASN1_OCTET_STRING, "c", blob);
+	return TRUE;
 }
 
 
@@ -251,15 +199,19 @@ METHOD(public_key_t, verify, bool,
 			memcpy(sig.ptr + (len - r.len), r.ptr, r.len);
 			memcpy(sig.ptr + len + (len - s.len), s.ptr, s.len);
 			break;
+		case SIGN_ECDSA_WITH_NULL:
+		case SIGN_ECDSA_256:
+		case SIGN_ECDSA_384:
+		case SIGN_ECDSA_521:
 		case SIGN_ML_DSA_44:
 		case SIGN_ML_DSA_65:
 		case SIGN_ML_DSA_87:
+		case SIGN_SLH_DSA_SHA2_128S:
+		case SIGN_SLH_DSA_SHA2_192S:
+		case SIGN_SLH_DSA_SHA2_256S:
 		case SIGN_ED448:
 		case SIGN_ED25519:
-			/* ML-DSA and Ed448/Ed25519 signatures are opaque raw byte blobs
-			 * (Ed448/Ed25519's R||S encoding, RFC 8032 §5.2.6/§5.1.6) — do
-			 * not strip leading zero bytes, which would corrupt the
-			 * signature. */
+			/* don't skip zero-bytes for these */
 			break;
 		default:
 			sig = chunk_skip_zero(sig);
@@ -279,7 +231,7 @@ METHOD(public_key_t, verify, bool,
 		DBG1(DBG_LIB, "C_VerifyInit() failed: %N", ck_rv_names, rv);
 		goto end;
 	}
-	if (hash_alg != HASH_UNKNOWN && hash_alg != HASH_IDENTITY)
+	if (hash_alg != HASH_UNKNOWN)
 	{
 		hasher_t *hasher;
 
@@ -384,33 +336,47 @@ static bool encode_ecdsa(private_pkcs11_public_key_t *this,
 		{CKA_EC_PARAMS, NULL, 0},
 		{CKA_EC_POINT, NULL, 0},
 	};
+	CK_ULONG count = countof(attr);
 
-	if (type != PUBKEY_SPKI_ASN1_DER && type != PUBKEY_PEM)
+	switch (type)
 	{
-		return FALSE;
+		case PUBKEY_SPKI_ASN1_DER:
+		case PUBKEY_PEM:
+			break;
+		case PUBKEY_ECDSA_CURVE_DER:
+			count--;
+			break;
+		default:
+			return FALSE;
 	}
 
 	enumerator = this->lib->create_object_attr_enumerator(this->lib,
-							this->session, this->object, attr, countof(attr));
+							this->session, this->object, attr, count);
 	if (enumerator && enumerator->enumerate(enumerator, NULL) &&
-		attr[0].ulValueLen > 0 && attr[1].ulValueLen > 0)
+		attr[0].ulValueLen > 0)
 	{
 		chunk_t ecparams, ecpoint;
+
 		ecparams = chunk_create(attr[0].pValue, attr[0].ulValueLen);
-		ecpoint = chunk_create(attr[1].pValue, attr[1].ulValueLen);
-		/* encode as subjectPublicKeyInfo */
-		*encoding = asn1_wrap(ASN1_SEQUENCE, "mm",
-						asn1_wrap(ASN1_SEQUENCE, "mc",
-							asn1_build_known_oid(OID_EC_PUBLICKEY), ecparams),
-						asn1_bitstring("c", ecpoint));
-		success = TRUE;
-		if (type == PUBKEY_PEM)
+		if (type == PUBKEY_ECDSA_CURVE_DER)
 		{
-			chunk_t asn1 = *encoding;
-			success = lib->encoding->encode(lib->encoding, PUBKEY_PEM,
-							NULL, encoding, CRED_PART_ECDSA_PUB_ASN1_DER,
-							asn1, CRED_PART_END);
-			chunk_clear(&asn1);
+			*encoding = chunk_clone(ecparams);
+			success = TRUE;
+		}
+		else if (attr[1].ulValueLen > 0)
+		{
+			ecpoint = chunk_create(attr[1].pValue, attr[1].ulValueLen);
+			*encoding = public_key_info_encode(ecpoint, OID_EC_PUBLICKEY,
+											   &ecparams);
+			success = TRUE;
+			if (type == PUBKEY_PEM)
+			{
+				chunk_t asn1 = *encoding;
+				success = lib->encoding->encode(lib->encoding, PUBKEY_PEM,
+								NULL, encoding, CRED_PART_ECDSA_PUB_ASN1_DER,
+								asn1, CRED_PART_END);
+				chunk_clear(&asn1);
+			}
 		}
 	}
 	DESTROY_IF(enumerator);
@@ -418,10 +384,104 @@ static bool encode_ecdsa(private_pkcs11_public_key_t *this,
 }
 
 /**
- * Compute fingerprint of an ECDSA key
+ * Encode a public key stored in a CKA_VALUE using a given encoding type
  */
-static bool fingerprint_ecdsa(private_pkcs11_public_key_t *this,
-							  cred_encoding_type_t type, chunk_t *fp)
+static bool encode_cka_value(private_pkcs11_public_key_t *this,
+							 cred_encoding_type_t type, chunk_t *encoding)
+{
+	chunk_t pubkey, asn1;
+	bool success;
+
+	if (!this->lib->get_ck_attribute(this->lib, this->session, this->object,
+									 CKA_VALUE, &pubkey))
+	{
+		return FALSE;
+	}
+	asn1 = public_key_info_encode(pubkey, key_type_to_oid(this->type), NULL);
+	chunk_free(&pubkey);
+
+	if (type == PUBKEY_SPKI_ASN1_DER)
+	{
+		*encoding = asn1;
+		return TRUE;
+	}
+	success = lib->encoding->encode(lib->encoding, type, NULL, encoding,
+									CRED_PART_PUB_ASN1_DER, asn1,
+									CRED_PART_END);
+	chunk_free(&asn1);
+	return success;
+}
+
+/**
+ * The CKA_EC_PARAMS encodings softhsmv3 produces for CKK_EC_EDWARDS keys: the
+ * private key object carries the DER PrintableString "edwards448"/
+ * "edwards25519", the public key object whatever the creator supplied. This
+ * plugin creates public key objects with the RFC 8410 id-Ed448/id-Ed25519 OID
+ * DER, and recognises both encodings.
+ */
+static const unsigned char ed448_ec_params[] = {0x06, 0x03, 0x2b, 0x65, 0x71};
+static const unsigned char ed448_ec_params_printable[] = {
+	0x13, 0x0a, 'e', 'd', 'w', 'a', 'r', 'd', 's', '4', '4', '8'
+};
+static const unsigned char ed25519_ec_params[] = {0x06, 0x03, 0x2b, 0x65, 0x70};
+static const unsigned char ed25519_ec_params_printable[] = {
+	0x13, 0x0c, 'e', 'd', 'w', 'a', 'r', 'd', 's', '2', '5', '5', '1', '9'
+};
+
+static bool is_ed448_ec_params(chunk_t ecparams)
+{
+	return (ecparams.len == sizeof(ed448_ec_params) &&
+			memeq(ecparams.ptr, ed448_ec_params, sizeof(ed448_ec_params))) ||
+		   (ecparams.len == sizeof(ed448_ec_params_printable) &&
+			memeq(ecparams.ptr, ed448_ec_params_printable,
+				 sizeof(ed448_ec_params_printable)));
+}
+
+static bool is_ed25519_ec_params(chunk_t ecparams)
+{
+	return (ecparams.len == sizeof(ed25519_ec_params) &&
+			memeq(ecparams.ptr, ed25519_ec_params, sizeof(ed25519_ec_params))) ||
+		   (ecparams.len == sizeof(ed25519_ec_params_printable) &&
+			memeq(ecparams.ptr, ed25519_ec_params_printable,
+				 sizeof(ed25519_ec_params_printable)));
+}
+
+/**
+ * Encode an Ed448/Ed25519 key (raw RFC 8032 point in CKA_EC_POINT) using a
+ * given encoding type
+ */
+static bool encode_eddsa(private_pkcs11_public_key_t *this,
+						 cred_encoding_type_t type, chunk_t *encoding)
+{
+	chunk_t pubkey, asn1;
+	bool success;
+
+	if (!this->lib->get_ck_attribute(this->lib, this->session, this->object,
+									 CKA_EC_POINT, &pubkey))
+	{
+		return FALSE;
+	}
+	asn1 = public_key_info_encode(pubkey, key_type_to_oid(this->type), NULL);
+	chunk_free(&pubkey);
+
+	if (type == PUBKEY_SPKI_ASN1_DER)
+	{
+		*encoding = asn1;
+		return TRUE;
+	}
+	success = lib->encoding->encode(lib->encoding, type, NULL, encoding,
+									CRED_PART_PUB_ASN1_DER, asn1,
+									CRED_PART_END);
+	chunk_free(&asn1);
+	return success;
+}
+
+/**
+ * Compute fingerprint of a key stored in the given attribute type
+ */
+static bool fingerprint_key(private_pkcs11_public_key_t *this,
+							CK_ATTRIBUTE_TYPE attr_type,
+							cred_encoding_type_t type, chunk_t *fp)
 {
 	hasher_t *hasher;
 	chunk_t asn1;
@@ -430,15 +490,35 @@ static bool fingerprint_ecdsa(private_pkcs11_public_key_t *this,
 	{
 		case KEYID_PUBKEY_SHA1:
 			if (!this->lib->get_ck_attribute(this->lib, this->session,
-						this->object, CKA_EC_POINT, &asn1))
+											 this->object, attr_type, &asn1))
 			{
 				return FALSE;
 			}
 			break;
 		case KEYID_PUBKEY_INFO_SHA1:
-			if (!encode_ecdsa(this, PUBKEY_SPKI_ASN1_DER, &asn1))
+			switch (attr_type)
 			{
-				return FALSE;
+				case CKA_EC_POINT:
+					if (this->type == KEY_ED448 || this->type == KEY_ED25519)
+					{
+						if (!encode_eddsa(this, PUBKEY_SPKI_ASN1_DER, &asn1))
+						{
+							return FALSE;
+						}
+					}
+					else if (!encode_ecdsa(this, PUBKEY_SPKI_ASN1_DER, &asn1))
+					{
+						return FALSE;
+					}
+					break;
+				case CKA_VALUE:
+					if (!encode_cka_value(this, PUBKEY_SPKI_ASN1_DER, &asn1))
+					{
+						return FALSE;
+					}
+					break;
+				default:
+					return FALSE;
 			}
 			break;
 		default:
@@ -494,183 +574,6 @@ static bool encode_rsa(private_pkcs11_public_key_t *this,
 	return success;
 }
 
-/**
- * Encode/fingerprint an ML-DSA public key.
- *
- * The raw ML-DSA public key bytes are read from CKA_VALUE and either returned
- * as a SubjectPublicKeyInfo (for PUBKEY_SPKI_ASN1_DER / PUBKEY_PEM) or hashed
- * for KEYID_PUBKEY_SHA1 / KEYID_PUBKEY_INFO_SHA1. Writes its result into out.
- */
-static bool encode_ml_dsa(private_pkcs11_public_key_t *this,
-						  cred_encoding_type_t type, chunk_t *out)
-{
-	chunk_t raw = chunk_empty;
-	chunk_t asn1 = chunk_empty;
-	int oid;
-	bool success = FALSE;
-
-	if (type != PUBKEY_SPKI_ASN1_DER && type != PUBKEY_PEM &&
-		type != KEYID_PUBKEY_INFO_SHA1 && type != KEYID_PUBKEY_SHA1)
-	{
-		return FALSE;
-	}
-	if (!this->lib->get_ck_attribute(this->lib, this->session, this->object,
-									 CKA_VALUE, &raw))
-	{
-		return FALSE;
-	}
-	oid = key_type_to_oid(this->type);
-	if (oid == OID_UNKNOWN)
-	{
-		chunk_free(&raw);
-		return FALSE;
-	}
-
-	switch (type)
-	{
-		case KEYID_PUBKEY_SHA1:
-		{
-			hasher_t *hasher = lib->crypto->create_hasher(lib->crypto,
-														  HASH_SHA1);
-			if (hasher && hasher->allocate_hash(hasher, raw, out))
-			{
-				success = TRUE;
-			}
-			DESTROY_IF(hasher);
-			chunk_free(&raw);
-			if (success)
-			{
-				lib->encoding->cache(lib->encoding, type, this, out);
-			}
-			return success;
-		}
-		case PUBKEY_SPKI_ASN1_DER:
-			*out = public_key_info_encode(raw, oid);
-			chunk_free(&raw);
-			return TRUE;
-		case PUBKEY_PEM:
-			asn1 = public_key_info_encode(raw, oid);
-			chunk_free(&raw);
-			success = lib->encoding->encode(lib->encoding, PUBKEY_PEM, NULL,
-							out, CRED_PART_PUB_ASN1_DER, asn1, CRED_PART_END);
-			chunk_clear(&asn1);
-			return success;
-		case KEYID_PUBKEY_INFO_SHA1:
-		{
-			hasher_t *hasher;
-			asn1 = public_key_info_encode(raw, oid);
-			chunk_free(&raw);
-			hasher = lib->crypto->create_hasher(lib->crypto, HASH_SHA1);
-			if (hasher && hasher->allocate_hash(hasher, asn1, out))
-			{
-				success = TRUE;
-			}
-			DESTROY_IF(hasher);
-			chunk_clear(&asn1);
-			if (success)
-			{
-				lib->encoding->cache(lib->encoding, type, this, out);
-			}
-			return success;
-		}
-		default:
-			chunk_free(&raw);
-			return FALSE;
-	}
-}
-
-/**
- * Encode/fingerprint an Ed448 or Ed25519 public key.
- *
- * Structurally identical to encode_ml_dsa() above (OID via
- * key_type_to_oid(), SPKI wrap via public_key_info_encode(), same four
- * cred_encoding_type_t cases) — the only difference is where the raw public
- * key bytes are read from: CKA_EC_POINT here, not CKA_VALUE, matching how
- * this connector stores Ed448/Ed25519 keys (see find_ed448_key()/
- * create_ed448_key()/find_ed25519_key()/create_ed25519_key() above and
- * their comment on PKCS#11 v3.2's Edwards CKA_EC_POINT convention). Already
- * curve-generic (this->type drives key_type_to_oid()), so one function
- * serves both KEY_ED448 and KEY_ED25519 — see get_encoding()/
- * get_fingerprint() below.
- */
-static bool encode_eddsa(private_pkcs11_public_key_t *this,
-						 cred_encoding_type_t type, chunk_t *out)
-{
-	chunk_t raw = chunk_empty;
-	chunk_t asn1 = chunk_empty;
-	int oid;
-	bool success = FALSE;
-
-	if (type != PUBKEY_SPKI_ASN1_DER && type != PUBKEY_PEM &&
-		type != KEYID_PUBKEY_INFO_SHA1 && type != KEYID_PUBKEY_SHA1)
-	{
-		return FALSE;
-	}
-	if (!this->lib->get_ck_attribute(this->lib, this->session, this->object,
-									 CKA_EC_POINT, &raw))
-	{
-		return FALSE;
-	}
-	oid = key_type_to_oid(this->type);
-	if (oid == OID_UNKNOWN)
-	{
-		chunk_free(&raw);
-		return FALSE;
-	}
-
-	switch (type)
-	{
-		case KEYID_PUBKEY_SHA1:
-		{
-			hasher_t *hasher = lib->crypto->create_hasher(lib->crypto,
-														  HASH_SHA1);
-			if (hasher && hasher->allocate_hash(hasher, raw, out))
-			{
-				success = TRUE;
-			}
-			DESTROY_IF(hasher);
-			chunk_free(&raw);
-			if (success)
-			{
-				lib->encoding->cache(lib->encoding, type, this, out);
-			}
-			return success;
-		}
-		case PUBKEY_SPKI_ASN1_DER:
-			*out = public_key_info_encode(raw, oid);
-			chunk_free(&raw);
-			return TRUE;
-		case PUBKEY_PEM:
-			asn1 = public_key_info_encode(raw, oid);
-			chunk_free(&raw);
-			success = lib->encoding->encode(lib->encoding, PUBKEY_PEM, NULL,
-							out, CRED_PART_PUB_ASN1_DER, asn1, CRED_PART_END);
-			chunk_clear(&asn1);
-			return success;
-		case KEYID_PUBKEY_INFO_SHA1:
-		{
-			hasher_t *hasher;
-			asn1 = public_key_info_encode(raw, oid);
-			chunk_free(&raw);
-			hasher = lib->crypto->create_hasher(lib->crypto, HASH_SHA1);
-			if (hasher && hasher->allocate_hash(hasher, asn1, out))
-			{
-				success = TRUE;
-			}
-			DESTROY_IF(hasher);
-			chunk_clear(&asn1);
-			if (success)
-			{
-				lib->encoding->cache(lib->encoding, type, this, out);
-			}
-			return success;
-		}
-		default:
-			chunk_free(&raw);
-			return FALSE;
-	}
-}
-
 METHOD(public_key_t, get_encoding, bool,
 	private_pkcs11_public_key_t *this, cred_encoding_type_t type,
 	chunk_t *encoding)
@@ -687,7 +590,7 @@ METHOD(public_key_t, get_encoding, bool,
 		case KEY_SLH_DSA_SHA2_128S:
 		case KEY_SLH_DSA_SHA2_192S:
 		case KEY_SLH_DSA_SHA2_256S:
-			return encode_ml_dsa(this, type, encoding);
+			return encode_cka_value(this, type, encoding);
 		case KEY_ED448:
 		case KEY_ED25519:
 			return encode_eddsa(this, type, encoding);
@@ -708,17 +611,17 @@ METHOD(public_key_t, get_fingerprint, bool,
 		case KEY_RSA:
 			return encode_rsa(this, type, this, fp);
 		case KEY_ECDSA:
-			return fingerprint_ecdsa(this, type, fp);
+			return fingerprint_key(this, CKA_EC_POINT, type, fp);
 		case KEY_ML_DSA_44:
 		case KEY_ML_DSA_65:
 		case KEY_ML_DSA_87:
 		case KEY_SLH_DSA_SHA2_128S:
 		case KEY_SLH_DSA_SHA2_192S:
 		case KEY_SLH_DSA_SHA2_256S:
-			return encode_ml_dsa(this, type, fp);
+			return fingerprint_key(this, CKA_VALUE, type, fp);
 		case KEY_ED448:
 		case KEY_ED25519:
-			return encode_eddsa(this, type, fp);
+			return fingerprint_key(this, CKA_EC_POINT, type, fp);
 		default:
 			return FALSE;
 	}
@@ -861,6 +764,24 @@ static private_pkcs11_public_key_t* find_ecdsa_key(chunk_t ecparams,
 }
 
 /**
+ * Find an ML-DSA key object
+ */
+static private_pkcs11_public_key_t* find_ml_dsa_key(key_type_t key_type,
+										CK_ML_DSA_PARAMETER_SET_TYPE param_set,
+										chunk_t value)
+{
+	CK_OBJECT_CLASS class = CKO_PUBLIC_KEY;
+	CK_KEY_TYPE type = CKK_ML_DSA;
+	CK_ATTRIBUTE tmpl[] = {
+		{CKA_CLASS, &class, sizeof(class)},
+		{CKA_KEY_TYPE, &type, sizeof(type)},
+		{CKA_PARAMETER_SET, &param_set, sizeof(param_set)},
+		{CKA_VALUE, value.ptr, value.len},
+	};
+	return find_key(key_type, value.len * 8, tmpl, countof(tmpl));
+}
+
+/**
  * Create a key object in a suitable token session
  */
 static private_pkcs11_public_key_t* create_key(key_type_t type, size_t keylen,
@@ -993,292 +914,108 @@ static private_pkcs11_public_key_t* create_ecdsa_key(chunk_t ecparams,
 }
 
 /**
- * Map a strongSwan ML-DSA key type to the PKCS#11 v3.2 parameter-set value.
+ * Create an ML-DSA key object in a suitable token session
  */
-static CK_ML_DSA_PARAMETER_SET_TYPE ml_dsa_param_set(key_type_t type)
-{
-	switch (type)
-	{
-		case KEY_ML_DSA_44:
-			return CKP_ML_DSA_44;
-		case KEY_ML_DSA_65:
-			return CKP_ML_DSA_65;
-		case KEY_ML_DSA_87:
-			return CKP_ML_DSA_87;
-		default:
-			return 0;
-	}
-}
-
-/**
- * Map a strongSwan SLH-DSA key type to the PKCS#11 v3.2 parameter-set value.
- */
-static CK_SLH_DSA_PARAMETER_SET_TYPE slh_dsa_param_set(key_type_t type)
-{
-	switch (type)
-	{
-		case KEY_SLH_DSA_SHA2_128S:
-			return CKP_SLH_DSA_SHA2_128S;
-		case KEY_SLH_DSA_SHA2_192S:
-			return CKP_SLH_DSA_SHA2_192S;
-		case KEY_SLH_DSA_SHA2_256S:
-			return CKP_SLH_DSA_SHA2_256S;
-		default:
-			return 0;
-	}
-}
-
-/**
- * Find an SLH-DSA key object matching the given raw public-key bytes and
- * parameter set.
- */
-static private_pkcs11_public_key_t* find_slh_dsa_key(chunk_t pubkey,
-													 key_type_t key_type,
-													 size_t keylen)
-{
-	CK_OBJECT_CLASS class = CKO_PUBLIC_KEY;
-	CK_KEY_TYPE type = CKK_SLH_DSA;
-	CK_SLH_DSA_PARAMETER_SET_TYPE param_set = slh_dsa_param_set(key_type);
-	CK_ATTRIBUTE tmpl[] = {
-		{CKA_CLASS, &class, sizeof(class)},
-		{CKA_KEY_TYPE, &type, sizeof(type)},
-		{CKA_PARAMETER_SET, &param_set, sizeof(param_set)},
-		{CKA_VALUE, pubkey.ptr, pubkey.len},
-	};
-	return find_key(key_type, keylen, tmpl, countof(tmpl));
-}
-
-/**
- * Create an SLH-DSA public key object in a suitable token session.
- */
-static private_pkcs11_public_key_t* create_slh_dsa_key(chunk_t pubkey,
-													   key_type_t key_type,
-													   size_t keylen)
-{
-	CK_OBJECT_CLASS class = CKO_PUBLIC_KEY;
-	CK_KEY_TYPE type = CKK_SLH_DSA;
-	CK_SLH_DSA_PARAMETER_SET_TYPE param_set = slh_dsa_param_set(key_type);
-	CK_ATTRIBUTE tmpl[] = {
-		{CKA_CLASS, &class, sizeof(class)},
-		{CKA_KEY_TYPE, &type, sizeof(type)},
-		{CKA_PARAMETER_SET, &param_set, sizeof(param_set)},
-		{CKA_VALUE, pubkey.ptr, pubkey.len},
-	};
-	CK_MECHANISM_TYPE mechs[] = {
-		CKM_SLH_DSA,
-	};
-	return create_key(key_type, keylen, mechs, countof(mechs), tmpl,
-					  countof(tmpl));
-}
-
-/**
- * Find an ML-DSA key object matching the given raw public-key bytes and
- * parameter set.
- */
-static private_pkcs11_public_key_t* find_ml_dsa_key(chunk_t pubkey,
-													key_type_t key_type,
-													size_t keylen)
+static private_pkcs11_public_key_t* create_ml_dsa_key(key_type_t key_type,
+										CK_ML_DSA_PARAMETER_SET_TYPE param_set,
+										chunk_t value)
 {
 	CK_OBJECT_CLASS class = CKO_PUBLIC_KEY;
 	CK_KEY_TYPE type = CKK_ML_DSA;
-	CK_ML_DSA_PARAMETER_SET_TYPE param_set = ml_dsa_param_set(key_type);
 	CK_ATTRIBUTE tmpl[] = {
 		{CKA_CLASS, &class, sizeof(class)},
 		{CKA_KEY_TYPE, &type, sizeof(type)},
 		{CKA_PARAMETER_SET, &param_set, sizeof(param_set)},
-		{CKA_VALUE, pubkey.ptr, pubkey.len},
-	};
-	return find_key(key_type, keylen, tmpl, countof(tmpl));
-}
-
-/**
- * Create an ML-DSA public key object in a suitable token session
- */
-static private_pkcs11_public_key_t* create_ml_dsa_key(chunk_t pubkey,
-													  key_type_t key_type,
-													  size_t keylen)
-{
-	CK_OBJECT_CLASS class = CKO_PUBLIC_KEY;
-	CK_KEY_TYPE type = CKK_ML_DSA;
-	CK_ML_DSA_PARAMETER_SET_TYPE param_set = ml_dsa_param_set(key_type);
-	CK_ATTRIBUTE tmpl[] = {
-		{CKA_CLASS, &class, sizeof(class)},
-		{CKA_KEY_TYPE, &type, sizeof(type)},
-		{CKA_PARAMETER_SET, &param_set, sizeof(param_set)},
-		{CKA_VALUE, pubkey.ptr, pubkey.len},
+		{CKA_VALUE, value.ptr, value.len},
 	};
 	CK_MECHANISM_TYPE mechs[] = {
 		CKM_ML_DSA,
 	};
-	return create_key(key_type, keylen, mechs, countof(mechs), tmpl,
-					  countof(tmpl));
+	return create_key(key_type, value.len * 8, mechs,
+					  countof(mechs), tmpl, countof(tmpl));
 }
 
 /**
- * CKA_EC_PARAMS value for CKK_EC_EDWARDS Ed448 keys on this connector's
- * softhsmv3 target: a DER PrintableString "edwards448" ("13 0a" + ASCII),
- * NOT the RFC 8410 id-Ed448 OID DER (which this engine's
- * OSSL::byteString2oid, src/lib/crypto/OSSLUtil.cpp, accepts as an
- * alternative INPUT encoding, but never produces on output). Confirmed by
- * direct C_GetAttributeValue readback against a key this engine generated
- * itself via CKM_EC_EDWARDS_KEY_PAIR_GEN — src/lib/SoftHSM_keygen.cpp's
- * generateED() always normalises CKA_EC_PARAMS to this PrintableString form
- * (OSSL::oid2ByteString) regardless of what encoding the caller supplied at
- * generation time, so an exact-byte-match template (used by find_ed448_key
- * below and by find_key()/find_key_by_keyid()'s readback comparison) has to
- * use the same normalised form the token actually stores, not the OID DER
- * this connector's ECDSA code uses for CKA_EC_PARAMS on classical curves.
+ * Find an SLH-DSA key object
  */
-static const unsigned char ed448_ec_params[] = {
-	0x13, 0x0a, 'e', 'd', 'w', 'a', 'r', 'd', 's', '4', '4', '8'
-};
-
-/**
- * The RFC 8410 id-Ed448 OID DER — the OTHER encoding CKA_EC_PARAMS can
- * legally carry for an Ed448 key (OSSL::byteString2oid accepts it as
- * input), and the one this connector's own tests/keygen_pkcs11_key.c uses
- * for the public-key template at C_GenerateKeyPair time (the engine stores
- * the public object's CKA_EC_PARAMS verbatim as supplied, unlike the
- * private object's, which it always normalises to ed448_ec_params above —
- * see find_key_by_keyid()'s matching comment). is_ed448_ec_params() below
- * recognises either, so a lookup works regardless of which encoding
- * produced the object on token.
- */
-static const unsigned char ed448_ec_params_oid[] = {0x06, 0x03, 0x2b, 0x65, 0x71};
-
-/**
- * See the comment on ed448_ec_params/ed448_ec_params_oid above.
- */
-static bool is_ed448_ec_params(chunk_t ecparams)
-{
-	return (ecparams.len == sizeof(ed448_ec_params) &&
-			memeq(ecparams.ptr, ed448_ec_params, sizeof(ed448_ec_params))) ||
-		   (ecparams.len == sizeof(ed448_ec_params_oid) &&
-			memeq(ecparams.ptr, ed448_ec_params_oid,
-				 sizeof(ed448_ec_params_oid)));
-}
-
-/**
- * CKA_EC_PARAMS value for CKK_EC_EDWARDS Ed25519 keys on this connector's
- * softhsmv3 target: a DER PrintableString "edwards25519" ("13 0c" + ASCII),
- * mirroring ed448_ec_params above exactly (same OSSL::oid2ByteString
- * normalisation in src/lib/SoftHSM_keygen.cpp's generateED(), confirmed
- * against src/lib/crypto/OSSLUtil.cpp's oid2ByteString/byteString2oid,
- * which map EVP_PKEY_ED25519 to the "edwards25519" curve name the same way
- * EVP_PKEY_ED448 maps to "edwards448").
- */
-static const unsigned char ed25519_ec_params[] = {
-	0x13, 0x0c, 'e', 'd', 'w', 'a', 'r', 'd', 's', '2', '5', '5', '1', '9'
-};
-
-/**
- * The RFC 8410 id-Ed25519 OID DER (1.3.101.112) — the OTHER encoding
- * CKA_EC_PARAMS can legally carry for an Ed25519 key, same role as
- * ed448_ec_params_oid above for Ed448.
- */
-static const unsigned char ed25519_ec_params_oid[] = {0x06, 0x03, 0x2b, 0x65, 0x70};
-
-/**
- * See the comment on ed25519_ec_params/ed25519_ec_params_oid above.
- */
-static bool is_ed25519_ec_params(chunk_t ecparams)
-{
-	return (ecparams.len == sizeof(ed25519_ec_params) &&
-			memeq(ecparams.ptr, ed25519_ec_params, sizeof(ed25519_ec_params))) ||
-		   (ecparams.len == sizeof(ed25519_ec_params_oid) &&
-			memeq(ecparams.ptr, ed25519_ec_params_oid,
-				 sizeof(ed25519_ec_params_oid)));
-}
-
-/**
- * Find an Ed448 key object matching the given raw public-key bytes.
- *
- * Unlike ML-DSA/SLH-DSA (raw public key in CKA_VALUE, variant selected via
- * CKA_PARAMETER_SET), Ed448 is a CKK_EC_EDWARDS key: the curve is selected
- * via CKA_EC_PARAMS and the raw RFC 8032 public key point lives in
- * CKA_EC_POINT — PKCS#11 v3.2's Edwards/Montgomery tables define that
- * attribute as the bare RFC 8032/7748-encoded point, deliberately without
- * the DER OCTET STRING wrapper the classical CKK_EC table uses (confirmed
- * against this fork's own engine, src/lib/crypto/OSSLEDPublicKey.cpp's "E4"
- * note) — so this mirrors find_ecdsa_key()'s attribute shape, not
- * find_ml_dsa_key()'s.
- */
-static private_pkcs11_public_key_t* find_ed448_key(chunk_t pubkey,
-													size_t keylen)
+static private_pkcs11_public_key_t* find_slh_dsa_key(key_type_t key_type,
+										CK_SLH_DSA_PARAMETER_SET_TYPE param_set,
+										chunk_t value)
 {
 	CK_OBJECT_CLASS class = CKO_PUBLIC_KEY;
-	CK_KEY_TYPE type = CKK_EC_EDWARDS;
+	CK_KEY_TYPE type = CKK_SLH_DSA;
 	CK_ATTRIBUTE tmpl[] = {
 		{CKA_CLASS, &class, sizeof(class)},
 		{CKA_KEY_TYPE, &type, sizeof(type)},
-		{CKA_EC_PARAMS, (void*)ed448_ec_params, sizeof(ed448_ec_params)},
-		{CKA_EC_POINT, pubkey.ptr, pubkey.len},
+		{CKA_PARAMETER_SET, &param_set, sizeof(param_set)},
+		{CKA_VALUE, value.ptr, value.len},
 	};
-	return find_key(KEY_ED448, keylen, tmpl, countof(tmpl));
+	return find_key(key_type, value.len * 8, tmpl, countof(tmpl));
 }
 
 /**
- * Create an Ed448 public key object in a suitable token session.
+ * Create an SLH-DSA key object in a suitable token session
  */
-static private_pkcs11_public_key_t* create_ed448_key(chunk_t pubkey,
-													  size_t keylen)
+static private_pkcs11_public_key_t* create_slh_dsa_key(key_type_t key_type,
+										CK_SLH_DSA_PARAMETER_SET_TYPE param_set,
+										chunk_t value)
 {
 	CK_OBJECT_CLASS class = CKO_PUBLIC_KEY;
-	CK_KEY_TYPE type = CKK_EC_EDWARDS;
+	CK_KEY_TYPE type = CKK_SLH_DSA;
 	CK_ATTRIBUTE tmpl[] = {
 		{CKA_CLASS, &class, sizeof(class)},
 		{CKA_KEY_TYPE, &type, sizeof(type)},
-		{CKA_EC_PARAMS, (void*)ed448_ec_params, sizeof(ed448_ec_params)},
-		{CKA_EC_POINT, pubkey.ptr, pubkey.len},
+		{CKA_PARAMETER_SET, &param_set, sizeof(param_set)},
+		{CKA_VALUE, value.ptr, value.len},
+	};
+	CK_MECHANISM_TYPE mechs[] = {
+		CKM_SLH_DSA,
+	};
+	return create_key(key_type, value.len * 8, mechs,
+					  countof(mechs), tmpl, countof(tmpl));
+}
+
+/**
+ * Find an Ed448/Ed25519 key object (curve in CKA_EC_PARAMS, raw RFC 8032 point
+ * in CKA_EC_POINT)
+ */
+static private_pkcs11_public_key_t* find_eddsa_key(key_type_t key_type,
+												   chunk_t value)
+{
+	CK_OBJECT_CLASS class = CKO_PUBLIC_KEY;
+	CK_KEY_TYPE type = CKK_EC_EDWARDS;
+	bool ed448 = (key_type == KEY_ED448);
+	CK_ATTRIBUTE tmpl[] = {
+		{CKA_CLASS, &class, sizeof(class)},
+		{CKA_KEY_TYPE, &type, sizeof(type)},
+		{CKA_EC_PARAMS, ed448 ? (void*)ed448_ec_params : (void*)ed25519_ec_params,
+		 ed448 ? sizeof(ed448_ec_params) : sizeof(ed25519_ec_params)},
+		{CKA_EC_POINT, value.ptr, value.len},
+	};
+	return find_key(key_type, value.len * 8, tmpl, countof(tmpl));
+}
+
+/**
+ * Create an Ed448/Ed25519 key object in a suitable token session
+ */
+static private_pkcs11_public_key_t* create_eddsa_key(key_type_t key_type,
+													 chunk_t value)
+{
+	CK_OBJECT_CLASS class = CKO_PUBLIC_KEY;
+	CK_KEY_TYPE type = CKK_EC_EDWARDS;
+	bool ed448 = (key_type == KEY_ED448);
+	CK_ATTRIBUTE tmpl[] = {
+		{CKA_CLASS, &class, sizeof(class)},
+		{CKA_KEY_TYPE, &type, sizeof(type)},
+		{CKA_EC_PARAMS, ed448 ? (void*)ed448_ec_params : (void*)ed25519_ec_params,
+		 ed448 ? sizeof(ed448_ec_params) : sizeof(ed25519_ec_params)},
+		{CKA_EC_POINT, value.ptr, value.len},
 	};
 	CK_MECHANISM_TYPE mechs[] = {
 		CKM_EDDSA,
 	};
-	return create_key(KEY_ED448, keylen, mechs, countof(mechs), tmpl,
-					  countof(tmpl));
-}
-
-/**
- * Find an Ed25519 key object matching the given raw public-key bytes.
- *
- * Identical shape to find_ed448_key() above (CKK_EC_EDWARDS, curve in
- * CKA_EC_PARAMS, raw RFC 8032 point in CKA_EC_POINT) — only the curve
- * template (ed25519_ec_params instead of ed448_ec_params) and key_type_t
- * differ.
- */
-static private_pkcs11_public_key_t* find_ed25519_key(chunk_t pubkey,
-													  size_t keylen)
-{
-	CK_OBJECT_CLASS class = CKO_PUBLIC_KEY;
-	CK_KEY_TYPE type = CKK_EC_EDWARDS;
-	CK_ATTRIBUTE tmpl[] = {
-		{CKA_CLASS, &class, sizeof(class)},
-		{CKA_KEY_TYPE, &type, sizeof(type)},
-		{CKA_EC_PARAMS, (void*)ed25519_ec_params, sizeof(ed25519_ec_params)},
-		{CKA_EC_POINT, pubkey.ptr, pubkey.len},
-	};
-	return find_key(KEY_ED25519, keylen, tmpl, countof(tmpl));
-}
-
-/**
- * Create an Ed25519 public key object in a suitable token session.
- */
-static private_pkcs11_public_key_t* create_ed25519_key(chunk_t pubkey,
-														size_t keylen)
-{
-	CK_OBJECT_CLASS class = CKO_PUBLIC_KEY;
-	CK_KEY_TYPE type = CKK_EC_EDWARDS;
-	CK_ATTRIBUTE tmpl[] = {
-		{CKA_CLASS, &class, sizeof(class)},
-		{CKA_KEY_TYPE, &type, sizeof(type)},
-		{CKA_EC_PARAMS, (void*)ed25519_ec_params, sizeof(ed25519_ec_params)},
-		{CKA_EC_POINT, pubkey.ptr, pubkey.len},
-	};
-	CK_MECHANISM_TYPE mechs[] = {
-		CKM_EDDSA,
-	};
-	return create_key(KEY_ED25519, keylen, mechs, countof(mechs), tmpl,
-					  countof(tmpl));
+	return create_key(key_type, value.len * 8, mechs,
+					  countof(mechs), tmpl, countof(tmpl));
 }
 
 /**
@@ -1287,22 +1024,26 @@ static private_pkcs11_public_key_t* create_ed25519_key(chunk_t pubkey,
 pkcs11_public_key_t *pkcs11_public_key_load(key_type_t type, va_list args)
 {
 	private_pkcs11_public_key_t *this;
-	chunk_t n, e, blob, raw;
+	chunk_t n, e, blob, pkcs1, params;
+	key_type_t parsed;
 	size_t keylen = 0;
 
-	n = e = blob = raw = chunk_empty;
+	n = e = blob = params = chunk_empty;
 	while (TRUE)
 	{
 		switch (va_arg(args, builder_part_t))
 		{
-			case BUILD_BLOB_ASN1_DER:
+			case BUILD_BLOB:
 				blob = va_arg(args, chunk_t);
 				continue;
-			case BUILD_BLOB:
-				/* Raw public key bytes — used by pkcs1_builder's
-				 * parse_public_key for ML-DSA (it unwraps the SPKI and
-				 * re-enters the builder chain with the raw key material). */
-				raw = va_arg(args, chunk_t);
+			case BUILD_BLOB_ASN1_DER:
+				pkcs1 = va_arg(args, chunk_t);
+				parsed = public_key_info_decode(pkcs1, &blob, &params);
+				if (type != KEY_ANY && parsed != type)
+				{
+					return NULL;
+				}
+				type = parsed;
 				continue;
 			case BUILD_RSA_MODULUS:
 				n = va_arg(args, chunk_t);
@@ -1317,6 +1058,7 @@ pkcs11_public_key_t *pkcs11_public_key_load(key_type_t type, va_list args)
 		}
 		break;
 	}
+
 	if (type == KEY_RSA && e.ptr && n.ptr)
 	{
 		if (n.len && n.ptr[0] == 0)
@@ -1335,165 +1077,112 @@ pkcs11_public_key_t *pkcs11_public_key_load(key_type_t type, va_list args)
 			return &this->public;
 		}
 	}
-	else if (type == KEY_ECDSA && blob.ptr)
+	else if (blob.ptr)
 	{
-		chunk_t ecparams, ecpoint;
-		ecparams = ecpoint = chunk_empty;
-		if (parse_ecdsa_public_key(blob, &ecparams, &ecpoint, &keylen))
+		switch (type)
 		{
-			this = find_ecdsa_key(ecparams, ecpoint, keylen);
-			if (!this)
+			case KEY_ECDSA:
 			{
-				this = create_ecdsa_key(ecparams, ecpoint, keylen);
-			}
-			chunk_free(&ecpoint);
-			if (this)
-			{
-				return &this->public;
-			}
-		}
-	}
-	else if (type == KEY_ML_DSA_44 || type == KEY_ML_DSA_65 ||
-			 type == KEY_ML_DSA_87)
-	{
-		chunk_t pubkey = chunk_empty;
+				chunk_t ecpoint = chunk_empty;
 
-		/* Two inputs possible from the builder chain:
-		 *   BUILD_BLOB          — raw FIPS 204 public key (unwrapped from
-		 *                         SPKI by pkcs1_builder's parse_public_key)
-		 *   BUILD_BLOB_ASN1_DER — full SubjectPublicKeyInfo (alternative
-		 *                         entry point, e.g., from a direct caller)
-		 */
-		if (raw.ptr)
-		{
-			pubkey = raw;
-		}
-		else if (blob.ptr)
-		{
-			if (public_key_info_decode(blob, &pubkey) != type)
-			{
-				return NULL;
+				if (!lib->settings->get_bool(lib->settings,
+								"%s.plugins.pkcs11.use_ecc", FALSE, lib->ns))
+				{
+					return NULL;
+				}
+				if (parse_ecdsa_public_key(blob, params, &ecpoint, &keylen))
+				{
+					this = find_ecdsa_key(params, ecpoint, keylen);
+					if (!this)
+					{
+						this = create_ecdsa_key(params, ecpoint, keylen);
+					}
+					chunk_free(&ecpoint);
+					if (this)
+					{
+						return &this->public;
+					}
+				}
+				break;
 			}
-		}
-		if (pubkey.ptr && pubkey.len == (size_t)get_public_key_size(type))
-		{
-			keylen = pubkey.len * 8;
-			this = find_ml_dsa_key(pubkey, type, keylen);
-			if (!this)
+			case KEY_ML_DSA_44:
+			case KEY_ML_DSA_65:
+			case KEY_ML_DSA_87:
 			{
-				this = create_ml_dsa_key(pubkey, type, keylen);
-			}
-			if (this)
-			{
-				return &this->public;
-			}
-		}
-	}
-	else if (type == KEY_SLH_DSA_SHA2_128S || type == KEY_SLH_DSA_SHA2_192S ||
-			 type == KEY_SLH_DSA_SHA2_256S)
-	{
-		chunk_t pubkey = chunk_empty;
+				CK_ML_DSA_PARAMETER_SET_TYPE param_set = CKP_ML_DSA_44;
 
-		/* Two inputs possible from the builder chain:
-		 *   BUILD_BLOB          — raw FIPS 205 public key (unwrapped from
-		 *                         SPKI by pkcs1_builder's parse_public_key)
-		 *   BUILD_BLOB_ASN1_DER — full SubjectPublicKeyInfo
-		 */
-		if (raw.ptr)
-		{
-			pubkey = raw;
-		}
-		else if (blob.ptr)
-		{
-			if (public_key_info_decode(blob, &pubkey) != type)
-			{
-				return NULL;
+				if (blob.len != get_public_key_size(type))
+				{
+					return NULL;
+				}
+				if (type == KEY_ML_DSA_65)
+				{
+					param_set = CKP_ML_DSA_65;
+				}
+				else if (type == KEY_ML_DSA_87)
+				{
+					param_set = CKP_ML_DSA_87;
+				}
+				this = find_ml_dsa_key(type, param_set, blob);
+				if (!this)
+				{
+					this = create_ml_dsa_key(type, param_set, blob);
+				}
+				if (this)
+				{
+					return &this->public;
+				}
+				break;
 			}
-		}
-		if (pubkey.ptr && pubkey.len == (size_t)get_public_key_size(type))
-		{
-			keylen = pubkey.len * 8;
-			this = find_slh_dsa_key(pubkey, type, keylen);
-			if (!this)
+			case KEY_SLH_DSA_SHA2_128S:
+			case KEY_SLH_DSA_SHA2_192S:
+			case KEY_SLH_DSA_SHA2_256S:
 			{
-				this = create_slh_dsa_key(pubkey, type, keylen);
-			}
-			if (this)
-			{
-				return &this->public;
-			}
-		}
-	}
-	else if (type == KEY_ED448)
-	{
-		chunk_t pubkey = chunk_empty;
+				CK_SLH_DSA_PARAMETER_SET_TYPE param_set = CKP_SLH_DSA_SHA2_128S;
 
-		/* Two inputs possible from the builder chain, same convention as
-		 * ML-DSA/SLH-DSA above:
-		 *   BUILD_BLOB          — raw RFC 8032 public key (unwrapped from
-		 *                         SPKI by pkcs1_builder's parse_public_key)
-		 *   BUILD_BLOB_ASN1_DER — full SubjectPublicKeyInfo
-		 * public_key_info_decode()/get_public_key_size() are already
-		 * curve-generic (via key_type_from_oid()/OID_ED448), so this reuses
-		 * them exactly as ML-DSA/SLH-DSA do — only the token-side storage
-		 * (find_ed448_key/create_ed448_key, CKA_EC_PARAMS+CKA_EC_POINT
-		 * instead of CKA_PARAMETER_SET+CKA_VALUE) differs. */
-		if (raw.ptr)
-		{
-			pubkey = raw;
-		}
-		else if (blob.ptr)
-		{
-			if (public_key_info_decode(blob, &pubkey) != type)
-			{
-				return NULL;
+				if (blob.len != get_public_key_size(type))
+				{
+					return NULL;
+				}
+				if (type == KEY_SLH_DSA_SHA2_192S)
+				{
+					param_set = CKP_SLH_DSA_SHA2_192S;
+				}
+				else if (type == KEY_SLH_DSA_SHA2_256S)
+				{
+					param_set = CKP_SLH_DSA_SHA2_256S;
+				}
+				this = find_slh_dsa_key(type, param_set, blob);
+				if (!this)
+				{
+					this = create_slh_dsa_key(type, param_set, blob);
+				}
+				if (this)
+				{
+					return &this->public;
+				}
+				break;
 			}
-		}
-		if (pubkey.ptr && pubkey.len == (size_t)get_public_key_size(type))
-		{
-			keylen = pubkey.len * 8;
-			this = find_ed448_key(pubkey, keylen);
-			if (!this)
+			case KEY_ED448:
+			case KEY_ED25519:
 			{
-				this = create_ed448_key(pubkey, keylen);
+				if (blob.len != get_public_key_size(type))
+				{
+					return NULL;
+				}
+				this = find_eddsa_key(type, blob);
+				if (!this)
+				{
+					this = create_eddsa_key(type, blob);
+				}
+				if (this)
+				{
+					return &this->public;
+				}
+				break;
 			}
-			if (this)
-			{
-				return &this->public;
-			}
-		}
-	}
-	else if (type == KEY_ED25519)
-	{
-		chunk_t pubkey = chunk_empty;
-
-		/* Same convention as KEY_ED448 above — see that block's comment.
-		 * public_key_info_decode()/get_public_key_size() are already
-		 * curve-generic (via key_type_from_oid()/OID_ED25519); only the
-		 * token-side storage (find_ed25519_key/create_ed25519_key) differs. */
-		if (raw.ptr)
-		{
-			pubkey = raw;
-		}
-		else if (blob.ptr)
-		{
-			if (public_key_info_decode(blob, &pubkey) != type)
-			{
-				return NULL;
-			}
-		}
-		if (pubkey.ptr && pubkey.len == (size_t)get_public_key_size(type))
-		{
-			keylen = pubkey.len * 8;
-			this = find_ed25519_key(pubkey, keylen);
-			if (!this)
-			{
-				this = create_ed25519_key(pubkey, keylen);
-			}
-			if (this)
-			{
-				return &this->public;
-			}
+			default:
+				break;
 		}
 	}
 	return NULL;
@@ -1511,15 +1200,16 @@ static private_pkcs11_public_key_t *find_key_by_keyid(pkcs11_library_t *p11,
 		{CKA_KEY_TYPE, &type, sizeof(type)},
 	};
 	CK_OBJECT_HANDLE object;
+	CK_ULONG param_set = 0;
 	CK_ATTRIBUTE attr[] = {
 		{CKA_KEY_TYPE, &type, sizeof(type)},
+		{CKA_PARAMETER_SET, &param_set, sizeof(param_set)},
 	};
 	CK_SESSION_HANDLE session;
 	CK_RV rv;
 	enumerator_t *enumerator;
 	int count = countof(tmpl);
-	bool found = FALSE;
-	size_t keylen;
+	size_t keylen = 0;
 
 	switch (key_type)
 	{
@@ -1568,12 +1258,13 @@ static private_pkcs11_public_key_t *find_key_by_keyid(pkcs11_library_t *p11,
 			{
 				chunk_t ecparams;
 				if (p11->get_ck_attribute(p11, session, object, CKA_EC_PARAMS,
-										  &ecparams) &&
-					keylen_from_ecparams(ecparams, &keylen))
+										  &ecparams))
 				{
+					if (keylen_from_ecparams(ecparams, &keylen))
+					{
+						key_type = KEY_ECDSA;
+					}
 					chunk_free(&ecparams);
-					key_type = KEY_ECDSA;
-					found = TRUE;
 				}
 				break;
 			}
@@ -1586,92 +1277,58 @@ static private_pkcs11_public_key_t *find_key_by_keyid(pkcs11_library_t *p11,
 					keylen = n.len * 8;
 					chunk_free(&n);
 					key_type = KEY_RSA;
-					found = TRUE;
 				}
 				break;
 			}
 			case CKK_ML_DSA:
 			{
-				CK_ML_DSA_PARAMETER_SET_TYPE param_set = 0;
-				CK_ATTRIBUTE attr_ps[] = {
-					{CKA_PARAMETER_SET, &param_set, sizeof(param_set)},
-				};
-				if (p11->f->C_GetAttributeValue(session, object, attr_ps, 1)
-					!= CKR_OK)
+				if (attr[1].ulValueLen != CK_UNAVAILABLE_INFORMATION)
 				{
-					DBG1(DBG_CFG, "PKCS#11 CKA_PARAMETER_SET missing on "
-						 "CKK_ML_DSA key");
-					break;
+					switch (param_set)
+					{
+						case CKP_ML_DSA_44:
+							key_type = KEY_ML_DSA_44;
+							keylen = get_public_key_size(key_type) * 8;
+							break;
+						case CKP_ML_DSA_65:
+							key_type = KEY_ML_DSA_65;
+							keylen = get_public_key_size(key_type) * 8;
+							break;
+						case CKP_ML_DSA_87:
+							key_type = KEY_ML_DSA_87;
+							keylen = get_public_key_size(key_type) * 8;
+							break;
+					}
 				}
-				switch (param_set)
-				{
-					case CKP_ML_DSA_44:
-						key_type = KEY_ML_DSA_44;
-						break;
-					case CKP_ML_DSA_65:
-						key_type = KEY_ML_DSA_65;
-						break;
-					case CKP_ML_DSA_87:
-						key_type = KEY_ML_DSA_87;
-						break;
-					default:
-						DBG1(DBG_CFG, "PKCS#11 unknown ML-DSA parameter set: "
-							 "%lu", param_set);
-						goto ml_dsa_done;
-				}
-				keylen = get_public_key_size(key_type) * 8;
-				found = TRUE;
-			ml_dsa_done:
 				break;
 			}
 			case CKK_SLH_DSA:
 			{
-				CK_SLH_DSA_PARAMETER_SET_TYPE param_set = 0;
-				CK_ATTRIBUTE attr_ps[] = {
-					{CKA_PARAMETER_SET, &param_set, sizeof(param_set)},
-				};
-				if (p11->f->C_GetAttributeValue(session, object, attr_ps, 1)
-					!= CKR_OK)
+				if (attr[1].ulValueLen != CK_UNAVAILABLE_INFORMATION)
 				{
-					DBG1(DBG_CFG, "PKCS#11 CKA_PARAMETER_SET missing on "
-						 "CKK_SLH_DSA key");
-					break;
+					switch (param_set)
+					{
+						case CKP_SLH_DSA_SHA2_128S:
+							key_type = KEY_SLH_DSA_SHA2_128S;
+							keylen = get_public_key_size(key_type) * 8;
+							break;
+						case CKP_SLH_DSA_SHA2_192S:
+							key_type = KEY_SLH_DSA_SHA2_192S;
+							keylen = get_public_key_size(key_type) * 8;
+							break;
+						case CKP_SLH_DSA_SHA2_256S:
+							key_type = KEY_SLH_DSA_SHA2_256S;
+							keylen = get_public_key_size(key_type) * 8;
+							break;
+					}
 				}
-				switch (param_set)
-				{
-					case CKP_SLH_DSA_SHA2_128S:
-						key_type = KEY_SLH_DSA_SHA2_128S;
-						break;
-					case CKP_SLH_DSA_SHA2_192S:
-						key_type = KEY_SLH_DSA_SHA2_192S;
-						break;
-					case CKP_SLH_DSA_SHA2_256S:
-						key_type = KEY_SLH_DSA_SHA2_256S;
-						break;
-					default:
-						DBG1(DBG_CFG, "PKCS#11 unknown SLH-DSA parameter set: "
-							 "%lu", param_set);
-						goto slh_dsa_done;
-				}
-				keylen = get_public_key_size(key_type) * 8;
-				found = TRUE;
-			slh_dsa_done:
 				break;
 			}
 			case CKK_EC_EDWARDS:
 			{
 				chunk_t ecparams;
 
-				/* Both Ed448 and Ed25519 are recognised — see the matching
-				 * comment in pkcs11_private_key.c's find_key(). Compared
-				 * against exact bytes, not ASN.1-parsed: this engine's
-				 * PUBLIC-key CKA_EC_PARAMS is stored verbatim as however the
-				 * object was created (this connector's own
-				 * create_ed448_key()/create_ed25519_key() above use the
-				 * PrintableString form; a key generated by
-				 * tests/keygen_pkcs11_key.c uses the OID DER form — see
-				 * is_ed448_ec_params()'s/is_ed25519_ec_params()'s comments
-				 * for why both exist). */
+				/* the curve is carried in CKA_EC_PARAMS */
 				if (p11->get_ck_attribute(p11, session, object, CKA_EC_PARAMS,
 										  &ecparams))
 				{
@@ -1679,13 +1336,11 @@ static private_pkcs11_public_key_t *find_key_by_keyid(pkcs11_library_t *p11,
 					{
 						key_type = KEY_ED448;
 						keylen = get_public_key_size(key_type) * 8;
-						found = TRUE;
 					}
 					else if (is_ed25519_ec_params(ecparams))
 					{
 						key_type = KEY_ED25519;
 						keylen = get_public_key_size(key_type) * 8;
-						found = TRUE;
 					}
 					chunk_free(&ecparams);
 				}
@@ -1698,7 +1353,7 @@ static private_pkcs11_public_key_t *find_key_by_keyid(pkcs11_library_t *p11,
 	}
 	enumerator->destroy(enumerator);
 
-	if (found)
+	if (keylen)
 	{
 		return create(key_type, keylen, p11, slot, session, object);
 	}

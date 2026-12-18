@@ -2,7 +2,7 @@
 
 A modernized fork of [SoftHSM2](https://github.com/softhsm/SoftHSMv2) with **OpenSSL 3.x**, **PKCS#11 v3.2**, and **post-quantum cryptography** support — compiled to WebAssembly for use in browsers and Node.js.
 
-SoftHSMv3 ships two WASM engines with identical PKCS#11 APIs: a **C++/Emscripten** engine (OpenSSL 3.6 backend) and a **pure-Rust** engine (RustCrypto backend, ~1.4 MB). Both produce the same `_C_*` function exports and are drop-in interchangeable.
+SoftHSMv3 ships two WASM engines with identical PKCS#11 APIs: a **C++/Emscripten** engine (OpenSSL 3.5 backend) and a **pure-Rust** engine (RustCrypto backend, ~1.4 MB). Both produce the same `_C_*` function exports and are drop-in interchangeable.
 
 ## Installation
 
@@ -91,7 +91,7 @@ wrappers — each with its own README.
 
 | Feature | SoftHSM2 (v2.7.0) | SoftHSMv3 |
 | --- | --- | --- |
-| OpenSSL backend | 1.x (deprecated APIs) | 3.6 (EVP-only) |
+| OpenSSL backend | 1.x (deprecated APIs) | 3.5 (EVP-only) |
 | PKCS#11 version | 3.0 | **3.2** (CSD01, April 2025) |
 | ML-KEM (FIPS 203) | Not supported | **ML-KEM-512/768/1024** |
 | ML-DSA (FIPS 204) | PR only (#809) | **ML-DSA-44/65/87** |
@@ -464,7 +464,7 @@ The Rust engine is a pure-Rust reimplementation of the SoftHSMv3 PKCS#11 surface
 
 | | C++/Emscripten | Rust |
 | --- | --- | --- |
-| Crypto backend | OpenSSL 3.6 (EVP) | RustCrypto (`ml-kem`, `ml-dsa`, `slh-dsa`, `rsa`, `p256`, `p384`, `aes`, `sha2`, `sha3`) |
+| Crypto backend | OpenSSL 3.5 (EVP) | RustCrypto (`ml-kem`, `ml-dsa`, `slh-dsa`, `rsa`, `p256`, `p384`, `aes`, `sha2`, `sha3`) |
 | Build toolchain | Emscripten SDK + CMake + cross-compiled OpenSSL | `cargo build --target wasm32-unknown-unknown` |
 | WASM size | ~2.3 MB (OpenSSL linked) | **~1.4 MB** |
 | C FFI | Native | None (pure Rust) |
@@ -581,7 +581,7 @@ From `rust/Cargo.toml`:
 | `getrandom` 0.2 (js feature) | Browser-compatible CSPRNG |
 | `frodo-kem` 0.1 | FrodoKEM-640/976/1344 (AES + SHAKE) key encapsulation — BSI TR-02102-1 recommended, not NIST-standardized |
 | `classic-mceliece-rust` 2 (mceliece6688128 feature) | Classic McEliece key encapsulation — BSI TR-02102-1 recommended, not NIST-standardized |
-| `oqs` 0.10 (dev-dependency only) | liboqs bindings used solely as an independent cross-validation oracle for the two crates above; never a shipping/runtime dependency |
+| `oqs` 0.10 (dev-dependency only) | TEST-ONLY checker: bindings to a pinned, old liboqs (no Classic McEliece fixes are taken from it), used as a second opinion for the FrodoKEM and mceliece6688128 unit tests; never a shipping/runtime dependency, and the C++ engine no longer uses liboqs |
 
 ### Building the Rust Engine
 
@@ -821,7 +821,7 @@ The vendored provider adds a meson option to override the OpenSSL provider modul
 
 ```bash
 cd src/vendor/pkcs11-provider
-meson setup build -Dopenssl_modulesdir=/opt/openssl-3.6/lib/ossl-modules
+meson setup build -Dopenssl_modulesdir=/opt/openssl-3.5/lib/ossl-modules
 ninja -C build install
 ```
 
@@ -994,6 +994,13 @@ make
 make check
 ```
 
+Classic McEliece in the C++ engine comes from the Rust crate `rust/mceliece-capi`
+(the same `classic-mceliece-multi` code the Rust engine carries), built by `cargo`
+during the CMake build, so a Rust toolchain must be in `PATH`. To build without
+it, configure with `-DWITH_MCELIECE_RUST=OFF`: the engine then builds, and does
+not advertise the two Classic McEliece mechanisms. WebAssembly builds are always
+without it.
+
 ### Building the OpenSSL Provider (optional, native only)
 
 The `cmake .. && make` step above already builds a complete, working
@@ -1019,7 +1026,7 @@ ninja -C build
 ninja -C build install
 
 # If OpenSSL is installed to a non-standard prefix, override the module directory:
-meson setup build -Dopenssl_modulesdir=/opt/openssl-3.6/lib/ossl-modules
+meson setup build -Dopenssl_modulesdir=/opt/openssl-3.5/lib/ossl-modules
 ninja -C build install
 ```
 
@@ -1058,8 +1065,8 @@ wasm-pack build --target web --release
 - [FIPS 203: ML-KEM Standard](https://csrc.nist.gov/pubs/fips/203/final)
 - [FIPS 204: ML-DSA Standard](https://csrc.nist.gov/pubs/fips/204/final)
 - [FIPS 205: SLH-DSA Standard](https://csrc.nist.gov/pubs/fips/205/final)
-- [OpenSSL 3.6 ML-KEM Documentation](https://docs.openssl.org/3.6/man7/EVP_PKEY-ML-KEM/)
-- [OpenSSL 3.6 ML-DSA Documentation](https://docs.openssl.org/3.6/man7/EVP_PKEY-ML-DSA/)
+- [OpenSSL 3.5 ML-KEM Documentation](https://docs.openssl.org/3.5/man7/EVP_PKEY-ML-KEM/)
+- [OpenSSL 3.5 ML-DSA Documentation](https://docs.openssl.org/3.5/man7/EVP_PKEY-ML-DSA/)
 - [RustCrypto Organization](https://github.com/RustCrypto) — `ml-kem`, `ml-dsa`, `slh-dsa`, `rsa`, `aes` crates
 - [wasm-bindgen](https://rustwasm.github.io/docs/wasm-bindgen/) — Rust ↔ JS WASM bridge
 - [Original SoftHSM2](https://github.com/softhsm/SoftHSMv2)

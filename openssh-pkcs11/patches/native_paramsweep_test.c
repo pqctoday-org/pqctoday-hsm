@@ -16,6 +16,17 @@
  * to NEWKEYS, then drive RFC 4252 publickey userauth to USERAUTH_SUCCESS.
  * Asserts the real C_Sign signature length against the FIPS 204/205 size
  * for that exact parameter set at both steps.
+ *
+ * 2026-12-18 (OpenSSH 10.6p2 rebase) adds:
+ *  - `ssh-mldsa44-ed25519` (draft-ietf-sshm-composite-sigs, stock in OpenSSH
+ *    10.6) with BOTH component signatures produced by the token: an
+ *    ML-DSA-44 key (CKA_ID = X) and an Ed25519 key (CKA_ID = X || ".ed25519"),
+ *    paired by this connector's own convention (see apply_mldsa_patches.py).
+ *    composite_checks() then proves the token-made signature against stock
+ *    OpenSSH's unmodified software verifier, that each half is really
+ *    checked (tamper tests), and that a stock software key interoperates.
+ *  - `sntrup761x25519-sha512` (RFC 9941) as a second KEX.
+ *  The negotiated KEX / host-key names are read back from server->kex.
  */
 #include "includes.h"
 #include <dlfcn.h>
@@ -59,6 +70,14 @@ struct variant {
  * from src/lib/pkcs11/pkcs11t.h (parent pqctoday-hsm repo). CKP_* values
  * likewise (see apply_mldsa_patches.py's PKCS11_CONSTANTS block, which this
  * table mirrors). */
+/* Composite: token holds two key pairs; sig = ML-DSA-44 (2420) || Ed25519 (64). */
+#define COMPOSITE_ALG "ssh-mldsa44-ed25519"
+#define COMPOSITE_ED_ID COMPOSITE_ALG ".ed25519"
+static const struct variant COMPOSITE_VARIANT =
+	{ COMPOSITE_ALG, 0x4a, 0x1c, 0x1d, 1, KEY_MLDSA44_ED25519, 2420 + 64 };
+#define KEX_MLKEM  "mlkem768x25519-sha256"
+#define KEX_SNTRUP "sntrup761x25519-sha512"
+
 static const struct variant VARIANTS[] = {
 	{ "ssh-mldsa-44", 0x4a, 0x1c, 0x1d, 1, KEY_MLDSA_44, 2420 },
 	{ "ssh-mldsa-65", 0x4a, 0x1c, 0x1d, 2, KEY_MLDSA_65, 3309 },
@@ -173,6 +192,41 @@ static int provision_variant(const struct variant *v) {
 	return 0;
 }
 
+/* Composite: ML-DSA-44 key pair with CKA_ID = COMPOSITE_ALG (via
+ * provision_variant) plus an Ed25519 key pair with CKA_ID = COMPOSITE_ED_ID. */
+static int provision_composite(void) {
+	static const CK_BYTE ed_params[] = { 0x06, 0x03, 0x2b, 0x65, 0x70 }; /* OID 1.3.101.112 */
+	CK_OBJECT_CLASS pub_cls = CKO_PUBLIC_KEY, priv_cls = CKO_PRIVATE_KEY;
+	CK_BBOOL yes = CK_TRUE, no = CK_FALSE;
+	CK_KEY_TYPE kt = 0x40; /* CKK_EC_EDWARDS */
+	CK_MECHANISM gen = { 0x1055 /* CKM_EC_EDWARDS_KEY_PAIR_GEN */, NULL_PTR, 0 };
+	CK_ATTRIBUTE pub_tmpl[] = {
+		{ CKA_CLASS,     &pub_cls, sizeof pub_cls },
+		{ CKA_KEY_TYPE,  &kt,      sizeof kt      },
+		{ CKA_TOKEN,     &yes,     sizeof yes     },
+		{ CKA_VERIFY,    &yes,     sizeof yes     },
+		{ CKA_EC_PARAMS, (void*)ed_params, sizeof ed_params },
+		{ CKA_ID,        (void*)COMPOSITE_ED_ID, strlen(COMPOSITE_ED_ID) },
+	};
+	CK_ATTRIBUTE priv_tmpl[] = {
+		{ CKA_CLASS,       &priv_cls, sizeof priv_cls },
+		{ CKA_KEY_TYPE,    &kt,       sizeof kt        },
+		{ CKA_TOKEN,       &yes,      sizeof yes       },
+		{ CKA_PRIVATE,     &yes,      sizeof yes       },
+		{ CKA_SIGN,        &yes,      sizeof yes       },
+		{ CKA_EXTRACTABLE, &no,       sizeof no        },
+		{ CKA_ID,          (void*)COMPOSITE_ED_ID, strlen(COMPOSITE_ED_ID) },
+	};
+	CK_OBJECT_HANDLE hPub = CK_INVALID_HANDLE, hPriv = CK_INVALID_HANDLE;
+	CK_RV rv;
+
+	if (provision_variant(&COMPOSITE_VARIANT) != 0) return -1; /* ML-DSA-44 half */
+	rv = g_p11->C_GenerateKeyPair(g_session, &gen, pub_tmpl, 6, priv_tmpl, 7, &hPub, &hPriv);
+	if (rv != CKR_OK) { fprintf(stderr, "C_GenerateKeyPair(Ed25519 half) rv=%lu\n", (unsigned long)rv); return -1; }
+	printf("[provision] %-24s Ed25519 half generated on token (CKA_ID %s)\n", COMPOSITE_ALG, COMPOSITE_ED_ID);
+	return 0;
+}
+
 /* ── SSH transport pump (verbatim port of sshd_wasm_main.c's sm2_pump/deliver_all) ── */
 static int sm2_pump(struct ssh *from, struct ssh *to) {
 	u_char type;
@@ -269,8 +323,10 @@ out:
 }
 
 /* ── one full round trip for one parameter set ───────────────────────────── */
-static int run_variant(const struct variant *v, struct sshkey **keys, int nkeys) {
-	printf("== %s ==\n", v->hostalg);
+static int composite_checks(struct sshkey *tokkey);
+
+static int run_variant(const struct variant *v, const char *kexalg, struct sshkey **keys, int nkeys) {
+	printf("== %s + %s ==\n", kexalg, v->hostalg);
 
 	struct sshkey *hostkey = NULL, *pub = NULL;
 	for (int i = 0; i < nkeys; i++)
@@ -290,7 +346,7 @@ static int run_variant(const struct variant *v, struct sshkey **keys, int nkeys)
 	char *base[PROPOSAL_MAX] = { KEX_CLIENT };
 	memset(&kp, 0, sizeof kp);
 	memcpy(kp.proposal, base, sizeof base);
-	kp.proposal[PROPOSAL_KEX_ALGS] = "mlkem768x25519-sha256";
+	kp.proposal[PROPOSAL_KEX_ALGS] = (char *)kexalg;
 	kp.proposal[PROPOSAL_SERVER_HOST_KEY_ALGS] = (char *)v->hostalg;
 
 	if ((r = ssh_init(&client, 0, &kp)) != 0) { fprintf(stderr, "ssh_init(client): %d\n", r); failures++; return -1; }
@@ -304,11 +360,72 @@ static int run_variant(const struct variant *v, struct sshkey **keys, int nkeys)
 		if (sm2_pump(client, server) != 0) { failures++; return -1; }
 	}
 	CHECKF(server->kex->done && client->kex->done, "%s: kex did not converge", v->hostalg);
-	printf("  [kex] NEWKEYS reached both sides (mlkem768x25519-sha256 + %s host sign via C_Sign)\n", v->hostalg);
+	/* Names as OpenSSH itself negotiated them, not as requested. */
+	CHECKF(server->kex->name != NULL && strcmp(server->kex->name, kexalg) == 0,
+	    "%s: negotiated KEX is %s, wanted %s", v->hostalg, server->kex->name ? server->kex->name : "(null)", kexalg);
+	CHECKF(server->kex->hostkey_alg != NULL && strcmp(server->kex->hostkey_alg, v->hostalg) == 0,
+	    "%s: negotiated host key alg is %s", v->hostalg, server->kex->hostkey_alg ? server->kex->hostkey_alg : "(null)");
+	printf("  [kex] NEWKEYS reached both sides (negotiated %s + %s, host sign via C_Sign)\n",
+	    server->kex->name, server->kex->hostkey_alg);
 
 	int rc = do_userauth(client, server, hostkey, v);
 	CHECKF(rc == 0, "%s: userauth did not reach USERAUTH_SUCCESS", v->hostalg);
-	printf("  PASS -- USERAUTH_SUCCESS, sig_len matched FIPS size (%lu bytes raw)\n", (unsigned long)v->sig_sz);
+	printf("  PASS -- USERAUTH_SUCCESS, sig_len matched expected size (%lu bytes raw)\n", (unsigned long)v->sig_sz);
+	if (v->sshkey_type == KEY_MLDSA44_ED25519 && strcmp(kexalg, KEX_MLKEM) == 0)
+		return composite_checks(hostkey);
+	return 0;
+}
+
+/* Extra proof for the token-backed composite key. All verification below is
+ * stock OpenSSH's software verifier (ssh-mldsa-eddsa.c), untouched by the
+ * patch set, so a pass means the token produced the real wire format. */
+static int composite_checks(struct sshkey *tokkey) {
+	static const u_char msg[] = "pqctoday composite signature check";
+	u_char *sig = NULL, *bad = NULL, *swsig = NULL;
+	size_t slen = 0, swlen = 0;
+	const size_t hdr = 4 + strlen(COMPOSITE_ALG) + 4; /* string name + string length prefix */
+	struct sshkey *sw = NULL, *tokpub = NULL;
+	int r;
+
+	CHECKF((tokkey->flags & SSHKEY_FLAG_EXT) != 0, "composite: token key is not PKCS#11-backed");
+	CHECKF(tokkey->mldsa_ed25519_sk == NULL, "composite: token key unexpectedly holds private seeds in memory");
+	CHECKF(tokkey->mldsa_ed25519_pk != NULL, "composite: token key has no public key");
+
+	/* 1. token signs, stock software verifies */
+	r = sshkey_sign(tokkey, &sig, &slen, msg, sizeof msg, COMPOSITE_ALG, NULL, NULL, 0);
+	CHECKF(r == 0, "composite: token sshkey_sign failed: %d", r);
+	CHECKF(slen == hdr + 2420 + 64, "composite: signature blob is %zu bytes", slen);
+	CHECKF(sshkey_from_private(tokkey, &tokpub) == 0, "composite: sshkey_from_private");
+	r = sshkey_verify(tokpub, sig, slen, msg, sizeof msg, COMPOSITE_ALG, 0, NULL);
+	CHECKF(r == 0, "composite: stock verifier rejected the token signature: %d", r);
+	printf("  [composite] token signature (2 x C_Sign) accepted by stock software verifier\n");
+
+	/* 2. each half is really checked: flip one bit in each, and in the message */
+	bad = malloc(slen);
+	memcpy(bad, sig, slen); bad[hdr + 100] ^= 0x01;             /* ML-DSA-44 half */
+	CHECKF(sshkey_verify(tokpub, bad, slen, msg, sizeof msg, COMPOSITE_ALG, 0, NULL) != 0,
+	    "composite: tampered ML-DSA-44 half was accepted");
+	memcpy(bad, sig, slen); bad[hdr + 2420 + 10] ^= 0x01;       /* Ed25519 half */
+	CHECKF(sshkey_verify(tokpub, bad, slen, msg, sizeof msg, COMPOSITE_ALG, 0, NULL) != 0,
+	    "composite: tampered Ed25519 half was accepted");
+	CHECKF(sshkey_verify(tokpub, sig, slen, msg, sizeof msg - 2, COMPOSITE_ALG, 0, NULL) != 0,
+	    "composite: signature accepted for a different message");
+	printf("  [composite] tampered ML-DSA-44 half, tampered Ed25519 half and wrong message all rejected\n");
+
+	/* 3. a stock software key (private seeds in memory) uses the same format;
+	 *    its signature must not verify under the token key and vice versa. */
+	CHECKF(sshkey_generate(KEY_MLDSA44_ED25519, 0, &sw) == 0, "composite: software keygen failed");
+	r = sshkey_sign(sw, &swsig, &swlen, msg, sizeof msg, COMPOSITE_ALG, NULL, NULL, 0);
+	CHECKF(r == 0 && swlen == slen, "composite: software sign failed (%d) or size differs (%zu vs %zu)", r, swlen, slen);
+	CHECKF(sshkey_verify(sw, swsig, swlen, msg, sizeof msg, COMPOSITE_ALG, 0, NULL) == 0,
+	    "composite: software signature did not verify under its own key");
+	CHECKF(sshkey_verify(tokpub, swsig, swlen, msg, sizeof msg, COMPOSITE_ALG, 0, NULL) != 0,
+	    "composite: software signature verified under the token key");
+	CHECKF(sshkey_verify(sw, sig, slen, msg, sizeof msg, COMPOSITE_ALG, 0, NULL) != 0,
+	    "composite: token signature verified under an unrelated software key");
+	printf("  [composite] same blob size as a stock software key's signature; keys do not cross-verify\n");
+
+	free(sig); free(bad); free(swsig); sshkey_free(sw); sshkey_free(tokpub);
 	return 0;
 }
 
@@ -319,6 +436,7 @@ int main(int argc, char **argv) {
 	if (raw_bootstrap(modpath) != 0) return 1;
 	for (size_t i = 0; i < N_VARIANTS; i++)
 		if (provision_variant(&VARIANTS[i]) != 0) return 1;
+	if (provision_composite() != 0) return 1;
 	/* OpenSSH's pkcs11_add_provider runs its own C_Initialize and treats
 	 * CKR_CRYPTOKI_ALREADY_INITIALIZED as fatal -- finalize our bootstrap
 	 * session first (file-backed token persists the provisioned keys). */
@@ -330,10 +448,16 @@ int main(int argc, char **argv) {
 	if (nkeys <= 0) { fprintf(stderr, "pkcs11_add_provider: %d\n", nkeys); return 1; }
 	printf("[provider] loaded %d keys from token via real dlopen provider path\n\n", nkeys);
 
-	for (size_t i = 0; i < N_VARIANTS; i++)
-		run_variant(&VARIANTS[i], keys, nkeys);
+	int runs = 0;
+	for (size_t i = 0; i < N_VARIANTS; i++, runs++)
+		run_variant(&VARIANTS[i], KEX_MLKEM, keys, nkeys);
+	/* 10.6p2 additions: token-backed composite key, and sntrup761 KEX. */
+	run_variant(&COMPOSITE_VARIANT, KEX_MLKEM, keys, nkeys); runs++;
+	run_variant(&VARIANTS[1] /* ssh-mldsa-65 */, KEX_SNTRUP, keys, nkeys); runs++;
+	run_variant(&COMPOSITE_VARIANT, KEX_SNTRUP, keys, nkeys); runs++;
 
 	printf("\n==================================================\n");
-	printf("%zu parameter sets exercised, %d failure(s)\n", N_VARIANTS, failures);
+	printf("%d handshakes exercised (%zu ML-DSA/SLH-DSA parameter sets + composite + sntrup761), %d failure(s)\n",
+	    runs, N_VARIANTS, failures);
 	return failures == 0 ? 0 : 1;
 }

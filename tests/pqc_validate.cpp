@@ -1,7 +1,7 @@
 /*
  * pqc_validate.cpp — SoftHSMv3 PKCS#11 v3.2 Algorithm Validation Program
  *
- * Validates all mechanisms supported by OpenSSL 3.6.0 through the PKCS#11 v3.2
+ * Validates all mechanisms supported by OpenSSL 3.5 through the PKCS#11 v3.2
  * interface of SoftHSMv3. Each test performs a symmetric round-trip
  * (Sign→Verify, Encrypt→Decrypt, Encapsulate→Decapsulate) and includes
  * negative tamper tests where applicable.

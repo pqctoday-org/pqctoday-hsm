@@ -1,7 +1,7 @@
 # SoftHSMv3 PKCS#11 v3.2 Algorithm Validation
 
 This document covers `pqc_validate`, a standalone C++17 program that
-exercises every mechanism supported by OpenSSL 3.6.0 through the native
+exercises every mechanism supported by OpenSSL 3.5 through the native
 SoftHSMv3 PKCS#11 v3.2 interface (built by hand with `g++`, not wired into
 `ctest`). It's one of several test harnesses this directory holds — see
 [Other test harnesses in this directory](#other-test-harnesses-in-this-directory)
@@ -20,7 +20,7 @@ doubles as both an ops template and a result store.
 | Item | Minimum version |
 |---|---|
 | Compiler | g++ or clang++ with C++17 support |
-| OpenSSL | 3.3+ (3.6.0 for SLH-DSA) |
+| OpenSSL | 3.5+ (ML-KEM, ML-DSA, SLH-DSA) |
 | SoftHSMv3 | built with `cmake --build build` |
 | nlohmann/json | v3.11.3 (downloaded below) |
 
@@ -252,3 +252,23 @@ tests/
 ├── differential/              cross-engine differential harness — see its own README
 └── README.md                 This file
 ```
+
+## strongSwan WASM handshakes (`strongswan-handshake.mjs`)
+
+Headless two-peer IKEv2 test for the strongSwan WASM engine. It builds nothing: pass the output of
+`scripts/build-strongswan-wasm.sh` (the directory holding the JS glue `charon` and `charon.wasm`).
+
+```bash
+node tests/strongswan-handshake.mjs --charon-dir <BUILD_ROOT>/strongswan-6.2.0/src/charon [--log-dir DIR] [--scenarios substr,substr] [--list]
+```
+
+An initiator (192.168.0.1) and a responder (192.168.0.2) run in two worker_threads, each with its own
+softhsmv3 token, joined by SharedArrayBuffer packet queues like `src/wasm/strongswan/bridge.ts`.
+Scenarios cover PSK, ML-DSA-44/65/87 (also mixed), RSA-3072 (also RSA vs ML-DSA), SLH-DSA-SHA2-128s/192s/256s,
+composite ML-DSA (compsigs, keys in process memory, fixtures under `tests/fixtures/strongswan-composite/`),
+ML-KEM-512/768/1024 pure and hybrid, RFC 8784 PPK, and an IKE_SA + CHILD_SA rekey. A scenario passes only
+if both peers log the IKE_SA and CHILD_SA as established, the exact selected IKE proposal, and the
+verification of the OTHER peer's identity (`authentication of '<peer id>' with <method> successful`; the
+`(myself)` signing lines never count). Negative scenarios (wrong PSK, absent key, PPK mismatch, PPK required
+but missing) pass only when the handshake is refused. Exit code is non-zero if any scenario fails.
+`scripts/local-gate.sh --strongswan` runs it (plus the plugin check) against `STRONGSWAN_CHARON_DIR`.

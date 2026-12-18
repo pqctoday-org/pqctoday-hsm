@@ -24,7 +24,7 @@ wasm32 target (`cargoTarget` in `bundles.json`, default
 generated from `Cargo.lock`). Changed
 third-party code is marked as changed and points to its record (`PATCHES.md`,
 `NOTICE`). The strongSwan bundle also carries the GPL-2.0 source pointer: the
-strongSwan 6.0.5 tarball plus this repository at the build commit, and the
+strongSwan 6.2.0 tarball plus this repository at the build commit, and the
 OpenSSL Studio bundle carries the GPL-3.0 source pointer for its shims. The
 manifest lists every notice file with its SHA-256, and `verify` checks them in
 the tarballs and in the consumer tree.
@@ -72,7 +72,7 @@ The output is deterministic: the same input gives the same bytes.
 ## The OpenSSL Studio bundle
 
 `openssl-pkcs11` (`public/wasm/openssl.js` + `openssl.wasm`) is linked by
-`scripts/build-openssl-studio-wasm.sh` from OpenSSL 3.6.3, this repository's
+`scripts/build-openssl-studio-wasm.sh` from its own OpenSSL 4.1.1 (the other engines use 3.5.10), this repository's
 pkcs11-provider and Rust engine, and the C shims in `wasm/openssl-studio/`.
 It writes to a staging folder, `build-wasm/engines-staging/`, laid out like
 the consumer, so it can be packaged on its own:

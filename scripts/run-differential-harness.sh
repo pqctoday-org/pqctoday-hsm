@@ -71,8 +71,8 @@ if [[ $DO_BUILD -eq 1 ]]; then
   # disk — wedged the build dir permanently.
   #
   # Found 2026-09-24: a first gate run failed to configure because this
-  # worktree's submodules were not initialised (src/lib/crypto/oqs/liboqs was
-  # an empty directory), and every later run then failed for this *different*
+  # worktree's submodules were not initialised (a submodule directory was
+  # empty), and every later run then failed for this *different*
   # reason, masking the real cause and costing a full gate cycle to diagnose.
   #
   # The generated build system is the honest success marker, so check for it

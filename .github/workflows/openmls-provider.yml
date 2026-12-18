@@ -21,9 +21,9 @@ jobs:
     name: Check / Test / Clippy (Ubuntu 24.04)
     runs-on: ubuntu-24.04
     env:
-      OPENSSL_VERSION: 3.6.3
-      PKG_CONFIG_PATH: /opt/openssl-3.6/lib64/pkgconfig:/opt/openssl-3.6/lib/pkgconfig
-      LD_LIBRARY_PATH: /opt/openssl-3.6/lib64:/opt/openssl-3.6/lib
+      OPENSSL_VERSION: 3.5.10
+      PKG_CONFIG_PATH: /opt/openssl-3.5/lib64/pkgconfig:/opt/openssl-3.5/lib/pkgconfig
+      LD_LIBRARY_PATH: /opt/openssl-3.5/lib64:/opt/openssl-3.5/lib
 
     steps:
       - uses: actions/checkout@v4
@@ -44,31 +44,31 @@ jobs:
             protobuf-compiler
 
       # PINNED to a release — see the same block in ci.yml for why. In short: this
-      # used to clone openssl master, so /opt/openssl-3.6 held OpenSSL 4.1.0-dev.
+      # used to clone openssl master, so /opt/openssl-3.5 held OpenSSL 4.1.0-dev.
       # Keep this in step with ci.yml; both jobs share the cache path.
       - name: Cache OpenSSL ${{ env.OPENSSL_VERSION }}
         id: cache-openssl
         uses: actions/cache@v4
         with:
-          path: /opt/openssl-3.6
+          path: /opt/openssl-3.5
           key: ${{ runner.os }}-openssl-${{ env.OPENSSL_VERSION }}-release-v1
 
       - name: Build and Install OpenSSL ${{ env.OPENSSL_VERSION }}
         if: steps.cache-openssl.outputs.cache-hit != 'true'
         run: |
-          sudo mkdir -p /opt/openssl-3.6
-          sudo chown -R $USER:$USER /opt/openssl-3.6
+          sudo mkdir -p /opt/openssl-3.5
+          sudo chown -R $USER:$USER /opt/openssl-3.5
           curl -fsSL -o openssl.tar.gz \
             "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz"
           tar xzf openssl.tar.gz
           cd "openssl-${OPENSSL_VERSION}"
-          ./Configure --prefix=/opt/openssl-3.6 --openssldir=/opt/openssl-3.6/ssl shared
+          ./Configure --prefix=/opt/openssl-3.5 --openssldir=/opt/openssl-3.5/ssl shared
           make -j$(nproc)
           make install_sw
 
       - name: Verify OpenSSL version
         run: |
-          ACTUAL="$(/opt/openssl-3.6/bin/openssl version)"
+          ACTUAL="$(/opt/openssl-3.5/bin/openssl version)"
           echo "$ACTUAL"
           case "$ACTUAL" in
             "OpenSSL ${OPENSSL_VERSION} "*) ;;
@@ -80,7 +80,10 @@ jobs:
           cmake -B build \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTS=OFF \
-            -DOPENSSL_ROOT_DIR=/opt/openssl-3.6
+            -DWITH_MCELIECE_RUST=OFF \
+            -DOPENSSL_ROOT_DIR=/opt/openssl-3.5
+          # WITH_MCELIECE_RUST=OFF: the provider interop tests do not use Classic
+          # McEliece, and ON would make this job need cargo.
           cmake --build build -j$(nproc) --target softhsmv3
           # interop/src/lib.rs::resolve_module() looks for this exact path
           ls -la build/src/lib/libsofthsmv3.so

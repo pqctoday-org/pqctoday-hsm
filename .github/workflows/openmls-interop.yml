@@ -59,10 +59,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # liboqs (Classic McEliece), hash-sigs, xmss-reference are git
-          # submodules under src/lib/crypto/; CMakeLists.txt add_subdirectory()s
-          # liboqs unconditionally (WITH_LIBOQS defaults ON), so an empty
-          # submodule dir breaks the pqctoday image at CMake configure time.
+          # hash-sigs and xmss-reference are git submodules under
+          # src/lib/crypto/stateful/; an empty submodule dir breaks the pqctoday
+          # image at CMake configure time. (liboqs was the third until
+          # 2026-12-18; Classic McEliece now comes from rust/mceliece-capi, which
+          # this image builds without: -DWITH_MCELIECE_RUST=OFF.)
           submodules: recursive
 
       - name: Set up Docker Buildx
@@ -75,7 +76,7 @@ jobs:
       # place. `load: true` puts the images in the local daemon under the
       # compose default names (`<project>-<service>`, declared explicitly as
       # `image:` in docker-compose.yml) so the `up -d` below does not rebuild.
-      # mode=max caches every stage, including the OpenSSL 3.6.3 build and
+      # mode=max caches every stage, including the OpenSSL 3.5.10 build and
       # the softhsmv3 build, not just the final runtime layers.
       - name: Build pqctoday + peer images (GHA layer cache)
         uses: docker/bake-action@v6
@@ -83,7 +84,7 @@ jobs:
           # Both are needed. `workdir` is where bake runs (so the compose
           # file and its relative build contexts `../../..` resolve as they
           # do locally); `source: .` makes the build context the LOCAL
-          # checkout (with the liboqs submodule) instead of the action's
+          # checkout (with its submodules) instead of the action's
           # default remote git context, which resolved `files` from the repo
           # root ("lstat docker-compose.yml: no such file") and would clone
           # without submodules.

@@ -3,7 +3,8 @@
  *
  * Copyright (C) secunet Security Networks AG
  *
- * Modified by PQC Today, LLC, 2026: keep the ECDH peer value alive until derive; derived secret readable.
+ * Modified by PQC Today, LLC, 2026: WASM static-link token login before the
+ * key-pair generation.
  *
  * This program is free software; you can redistribute it and/or modify it
  * under the terms of the GNU General Public License as published by the
@@ -63,21 +64,9 @@ struct private_pkcs11_dh_t {
 	chunk_t pub_key;
 
 	/**
-	 * Public value provided by peer. For ECP curves this holds a cloned
-	 * CK_ECDH1_DERIVE_PARAMS struct whose pPublicData points into
-	 * `peer_pub_key` below — NOT into a transient stack buffer.
+	 * Public value provided by peer
 	 */
 	chunk_t other;
-
-	/**
-	 * Heap copy of the peer's tagged EC public value (0x04 || x || y).
-	 * Kept alive for the lifetime of the object because
-	 * CK_ECDH1_DERIVE_PARAMS.pPublicData (inside `other`) points here.
-	 * Upstream pkcs11_dh.c uses chunk_cata (alloca) for this buffer,
-	 * which is freed when set_public_key() returns — softhsmv3 then
-	 * reads garbage at derive time and returns CKR_GENERAL_ERROR.
-	 */
-	chunk_t peer_pub_key;
 
 	/**
 	 * Shared secret
@@ -94,6 +83,11 @@ struct private_pkcs11_dh_t {
 	 */
 	CK_MECHANISM_TYPE mech_derive;
 
+	/**
+	 * Length of the shared secret to derive, 0 to let the token decide
+	 */
+	CK_ULONG secret_len;
+
 };
 
 /**
@@ -105,31 +99,53 @@ static bool derive_secret(private_pkcs11_dh_t *this, chunk_t other)
 {
 	CK_OBJECT_CLASS klass = CKO_SECRET_KEY;
 	CK_KEY_TYPE type = CKK_GENERIC_SECRET;
-	CK_BBOOL ck_false = CK_FALSE;
-	CK_BBOOL ck_true  = CK_TRUE;
-	/* PKCS#11 v3.2 requires CKA_SENSITIVE=FALSE + CKA_EXTRACTABLE=TRUE on
-	 * the derived secret for get_ck_attribute(CKA_VALUE) to succeed;
-	 * softhsmv3 defaults derived keys to SENSITIVE=TRUE / EXTRACTABLE=FALSE
-	 * which makes CKA_VALUE return CKR_ATTRIBUTE_SENSITIVE. Without these
-	 * two attributes the IKE shared secret cannot be read back into
-	 * strongSwan after C_DeriveKey succeeds. Upstream omits them, which
-	 * works on softhsm2 (different default) but fails on softhsmv3. */
+	CK_BBOOL ck_false = CK_FALSE, ck_true = CK_TRUE;
 	CK_ATTRIBUTE attr[] = {
-		{ CKA_CLASS,       &klass,    sizeof(klass)    },
-		{ CKA_KEY_TYPE,    &type,     sizeof(type)     },
-		{ CKA_SENSITIVE,   &ck_false, sizeof(ck_false) },
-		{ CKA_EXTRACTABLE, &ck_true,  sizeof(ck_true)  },
+		{ CKA_CLASS, &klass, sizeof(klass) },
+		{ CKA_KEY_TYPE, &type, sizeof(type) },
+		{ CKA_SENSITIVE, &ck_false, sizeof(ck_false) },
+		{ CKA_EXTRACTABLE, &ck_true, sizeof(ck_true) },
+		{ CKA_VALUE_LEN, &this->secret_len, sizeof(this->secret_len) },
 	};
 	CK_MECHANISM mech = {
 		this->mech_derive,
 		other.ptr,
 		other.len,
 	};
+	CK_ECDH1_DERIVE_PARAMS ecdh_params = {
+		CKD_NULL,
+		0,
+		NULL,
+		other.len,
+		other.ptr,
+	};
+	CK_ULONG attr_count = countof(attr);
 	CK_OBJECT_HANDLE secret;
 	CK_RV rv;
 
+	if (!this->secret_len)
+	{	/* CKA_VALUE_LEN is the last attribute, only pass it if we know it */
+		attr_count--;
+	}
+
+	switch (this->group)
+	{
+		case ECP_192_BIT:
+		case ECP_224_BIT:
+		case ECP_256_BIT:
+		case ECP_384_BIT:
+		case ECP_521_BIT:
+		{
+			mech.pParameter = &ecdh_params;
+			mech.ulParameterLen = sizeof(ecdh_params);
+			break;
+		}
+		default:
+			break;
+	}
+
 	rv = this->lib->f->C_DeriveKey(this->session, &mech, this->pri_key,
-								   attr, countof(attr), &secret);
+								   attr, attr_count, &secret);
 	if (rv != CKR_OK)
 	{
 		DBG1(DBG_CFG, "C_DeriveKey() error: %N", ck_rv_names, rv);
@@ -147,7 +163,7 @@ static bool derive_secret(private_pkcs11_dh_t *this, chunk_t other)
 METHOD(key_exchange_t, set_public_key, bool,
 	private_pkcs11_dh_t *this, chunk_t value)
 {
-	if (!key_exchange_verify_pubkey(this->group, value))
+	if (!key_exchange_check_pubkey_len(this->group, value))
 	{
 		return FALSE;
 	}
@@ -161,21 +177,8 @@ METHOD(key_exchange_t, set_public_key, bool,
 		case ECP_384_BIT:
 		case ECP_521_BIT:
 		{	/* we expect the public value to just be the concatenated x and y
-			 * coordinates, so we tag the value as an uncompressed ECPoint.
-			 * Persist on the heap (not alloca) — `other` holds a struct that
-			 * points at these bytes and must stay valid until derive_secret(). */
-			chunk_clear(&this->peer_pub_key);
-			this->peer_pub_key = chunk_alloc(1 + value.len);
-			this->peer_pub_key.ptr[0] = 0x04;
-			memcpy(this->peer_pub_key.ptr + 1, value.ptr, value.len);
-			CK_ECDH1_DERIVE_PARAMS params = {
-				CKD_NULL,
-				0,
-				NULL,
-				this->peer_pub_key.len,
-				this->peer_pub_key.ptr,
-			};
-			this->other = chunk_clone(chunk_from_thing(params));
+			 * coordinates, so we tag the value as an uncompressed ECPoint */
+			this->other = chunk_cat("cc", chunk_from_chars(0x04), value);
 			break;
 		}
 		default:
@@ -217,7 +220,6 @@ METHOD(key_exchange_t, destroy, void,
 	chunk_clear(&this->pub_key);
 	chunk_clear(&this->secret);
 	chunk_clear(&this->other);
-	chunk_clear(&this->peer_pub_key);
 	free(this);
 }
 
@@ -418,7 +420,7 @@ static pkcs11_dh_t *create_ecp(key_exchange_method_t group, chunk_t ecparam)
 			return &this->public;
 		}
 		chunk_free(&ecparam);
-		free(this);
+		destroy(this);
 	}
 	return NULL;
 }
@@ -434,11 +436,14 @@ static pkcs11_dh_t *create_modp(key_exchange_method_t group, size_t exp_len,
 
 	if (this)
 	{
+		/* some tokens, like SoftHSM, require CKA_VALUE_LEN to derive a generic
+		 * secret, which for MODP is the length of the prime */
+		this->secret_len = p.len;
 		if (generate_key_pair_modp(this, exp_len, g, p))
 		{
 			return &this->public;
 		}
-		free(this);
+		destroy(this);
 	}
 	return NULL;
 }

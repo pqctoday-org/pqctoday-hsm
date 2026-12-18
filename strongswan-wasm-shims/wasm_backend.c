@@ -34,6 +34,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <arpa/inet.h>
 
 #include <daemon.h>
 #include <library.h>
@@ -47,6 +49,14 @@
 #include <credentials/auth_cfg.h>
 #include <credentials/sets/mem_cred.h>
 #include <selectors/traffic_selector.h>
+#include <credentials/certificates/certificate.h>
+#include <credentials/certificates/x509.h>
+#include <credentials/keys/private_key.h>
+#include <credentials/keys/signature_params.h>
+#include <utils/identification.h>
+#include <crypto/rngs/rng.h>
+#include <asn1/asn1.h>
+#include <emscripten.h>
 
 /*─────────────────────────────────────────────────────────────────────*/
 /* Globals                                                             */
@@ -161,12 +171,15 @@ enumerator_t *wasm_create_ike_enum(backend_t *this,
 
 static const char *proposal_ike_classical = "aes256-sha256-ecp256";
 static const char *proposal_ike_pqc       = "aes256-sha256-mlkem768";
-/* RFC 9370 multi-KE hybrid: ML-KEM-768 is the IKE_SA_INIT key exchange,
- * ECP-256 runs as Additional Key Exchange 1 in a real IKE_INTERMEDIATE
- * round. 6.0.5 parses the ke1_ prefix via additional_key_exchange_parser
- * (key_exchange.c, registered in key_exchange_init). The previous string
- * "...mlkem768-ecp256" merely offered both as KE alternatives. */
-static const char *proposal_ike_hybrid    = "aes256-sha256-mlkem768-ke1_ecp256";
+/* RFC 9370 multi-KE hybrid, in the order of draft-ietf-ipsecme-ikev2-mlkem
+ * Appendix A: the classical key exchange (ECP-256) is the IKE_SA_INIT key
+ * exchange and ML-KEM-768 runs as Additional Key Exchange 1 in a real
+ * IKE_INTERMEDIATE round. strongSwan parses the ke1_ prefix via
+ * additional_key_exchange_parser (key_exchange.c, registered in
+ * key_exchange_init). Until 2026-12 this string had the two reversed
+ * ("...mlkem768-ke1_ecp256"); "...mlkem768-ecp256" would merely offer both
+ * as KE alternatives. */
+static const char *proposal_ike_hybrid    = "aes256-sha256-ecp256-ke1_mlkem768";
 static const char *proposal_esp           = "aes256-sha256";
 
 /* Implemented in kernel_wasm.c — registers the Tier A stub kernel_ipsec_t
@@ -175,6 +188,14 @@ extern void wasm_kernel_register(void);
 
 void wasm_setup_config(int unused)
 {
+    /* ML-DSA-87, SLH-DSA and large composite IKE_AUTH messages exceed the
+     * stock charon.max_packet (10000), and the reassembly then fails with
+     * "fragmented IKE message exceeds the maximum packet size". Raise the
+     * default unless strongswan.conf already sets it. */
+    if (lib->settings->get_int(lib->settings, "%s.max_packet", -1, lib->ns) < 0)
+    {
+        lib->settings->set_int(lib->settings, "%s.max_packet", 200000, lib->ns);
+    }
     peer_cfg_t *peer_cfg;
     ike_cfg_t *ike_cfg;
     child_cfg_t *child_cfg;
@@ -290,6 +311,34 @@ void wasm_setup_config(int unused)
     peer_data.cert_policy = (wasm_auth_mode == 1) ? CERT_ALWAYS_SEND : CERT_SEND_IF_ASKED;
     peer_data.unique      = UNIQUE_NO;
     peer_data.keyingtries = 1;
+    /* RFC 8784 post-quantum preshared key. WASM_PPK_ID names the PPK,
+     * WASM_PPK carries its secret (plain string), WASM_PPK_REQUIRED=1 makes
+     * the peer refuse an IKE_SA without it. The secret goes into the same
+     * mem_cred mechanism as the PSK (SHARED_PPK owned by the PPK id). */
+    {
+        const char *ppk_id_env  = getenv("WASM_PPK_ID");
+        const char *ppk_env     = getenv("WASM_PPK");
+        const char *ppk_req_env = getenv("WASM_PPK_REQUIRED");
+        if (ppk_id_env && *ppk_id_env && ppk_env && *ppk_env)
+        {
+            identification_t *ppk_ident = identification_create_from_string(
+                                                        (char *)ppk_id_env);
+            mem_cred_t *ppk_creds = mem_cred_create();
+            peer_data.ppk_id = ppk_ident->clone(ppk_ident);
+            ppk_creds->add_shared(ppk_creds,
+                shared_key_create(SHARED_PPK,
+                    chunk_clone(chunk_create((u_char *)ppk_env, strlen(ppk_env)))),
+                ppk_ident, NULL);
+            lib->credmgr->add_set(lib->credmgr, &ppk_creds->set);
+            if (ppk_req_env && !strcmp(ppk_req_env, "1"))
+            {
+                peer_data.options |= OPT_PPK_REQUIRED;
+            }
+            DBG1(DBG_CFG, "WASM: PPK configured, id=%Y required=%s",
+                 peer_data.ppk_id, (ppk_req_env && !strcmp(ppk_req_env, "1"))
+                                   ? "yes" : "no");
+        }
+    }
     peer_cfg = peer_cfg_create("wasm", ike_cfg, &peer_data);
 
     if (wasm_auth_mode == 1)
@@ -401,6 +450,46 @@ void wasm_setup_config(int unused)
                     DBG1(DBG_CFG, "WASM: FAILED to load PKCS#11 private key for keyid %s — IKE_AUTH will fail",
                          local_keyid_env);
                 }
+            }
+        }
+
+        /* WASM_LOCAL_PRIVKEY_FILE: private key held in process memory,
+         * loaded from the worker FS (PEM/PKCS#8). Needed for composite
+         * ML-DSA keys, which the compsigs plugin builds from a single
+         * seed||traditional-key blob and cannot take from a PKCS#11 token
+         * (compsigs_private_key.c: compsigs_private_key_load accepts only
+         * BUILD_BLOB / BUILD_BLOB_ASN1_DER). The identity is then the key's
+         * SHA-1 public-key fingerprint as ID_KEY_ID unless WASM_LOCAL_KEYID
+         * is given. */
+        static char fp_hex[2 * 64 + 1];
+        const char *priv_file_env = getenv("WASM_LOCAL_PRIVKEY_FILE");
+        if (priv_file_env && *priv_file_env)
+        {
+            private_key_t *fkey = lib->creds->create(lib->creds,
+                CRED_PRIVATE_KEY, KEY_ANY,
+                BUILD_FROM_FILE, priv_file_env, BUILD_END);
+            chunk_t fp;
+            if (fkey && fkey->get_fingerprint(fkey, KEYID_PUBKEY_SHA1, &fp))
+            {
+                mem_cred_t *fcreds = mem_cred_create();
+                size_t k;
+                for (k = 0; k < fp.len && k < 64; k++)
+                {
+                    sprintf(fp_hex + 2 * k, "%02x", fp.ptr[k]);
+                }
+                fcreds->add_key(fcreds, fkey);
+                lib->credmgr->add_set(lib->credmgr, &fcreds->set);
+                if (!local_keyid_env || !*local_keyid_env)
+                {
+                    local_keyid_env = fp_hex;
+                }
+                DBG1(DBG_CFG, "WASM: loaded in-memory private key from %s (type %N), keyid %s",
+                     priv_file_env, key_type_names, fkey->get_type(fkey), fp_hex);
+            }
+            else
+            {
+                DBG1(DBG_CFG, "WASM: FAILED to load private key from %s — IKE_AUTH will fail",
+                     priv_file_env);
             }
         }
 
@@ -539,6 +628,263 @@ void wasm_setup_config(int unused)
         }
     }
 
+}
+
+
+
+/*─────────────────────────────────────────────────────────────────────*/
+/* wasm_gen_composite — composite (RFC 10073) key + self-signed cert    */
+/*─────────────────────────────────────────────────────────────────────*/
+
+/* Generate a composite key pair and a self-signed certificate with
+ * strongSwan's own credential builders (the code path `pki --gen` and
+ * `pki --self` use) and write both to the worker file system.
+ *
+ *   type        key type name as accepted by `pki --gen --type`, e.g.
+ *               "mldsa65+ecdsa256", "mldsa65+ed25519", "mldsa65+rsa3072pss"
+ *   dn          certificate subject, e.g. "CN=vpn-initiator, O=PQC-Simulation"
+ *   valid_days  validity in days from now (<= 0: 3650)
+ *   key_path    where the private key (PKCS#8 PEM) goes; this is the file
+ *               WASM_LOCAL_PRIVKEY_FILE must name
+ *   cert_path   where the certificate (PEM) goes, e.g. /etc/ipsec.d/certs/<role>.crt
+ *   ca          1: mark the certificate as a CA (self-signed trust anchor) which
+ *               also makes the x509 builder add a SubjectKeyIdentifier
+ *
+ * Returns the certificate PEM in a malloc'd string (caller frees with
+ * _free) or NULL on failure (reason logged at level 1).
+ *
+ * It must be called BEFORE _main(): charon's library is not initialised yet,
+ * so this function initialises it, loads just the plugins the builders need,
+ * and de-initialises it again; _main() then starts from a clean library.
+ * The composite private key is held by the daemon (a file in its own memory
+ * file system), never by the PKCS#11 token: compsigs builds the key from a
+ * single ML-DSA-seed || traditional-key blob (compsigs_private_key_load) and
+ * has no PKCS#11 constructor. */
+EMSCRIPTEN_KEEPALIVE
+char *wasm_gen_composite(const char *type_name, const char *dn,
+                         int valid_days, const char *key_path,
+                         const char *cert_path, int ca)
+{
+    key_type_t type = KEY_ANY;
+    private_key_t *priv = NULL;
+    public_key_t *pub = NULL;
+    certificate_t *cert = NULL;
+    identification_t *id = NULL;
+    signature_params_t *scheme = NULL;
+    enumerator_t *e;
+    signature_params_t *sp;
+    chunk_t enc = chunk_empty, serial = chunk_empty;
+    char *pem_out = NULL;
+    bool inited_here = FALSE;
+    time_t now = time(NULL);
+    rng_t *rng;
+    FILE *f;
+
+    if (!lib)
+    {
+        if (!library_init(NULL, "charon"))
+        {
+            return NULL;
+        }
+        inited_here = TRUE;
+        if (!lib->plugins->load(lib->plugins,
+                "pem pkcs1 pkcs8 x509 pubkey constraints nonce aes sha1 sha2 "
+                "hmac kdf openssl random compsigs"))
+        {
+            fprintf(stderr, "wasm_gen_composite: loading plugins failed\n");
+            goto end;
+        }
+    }
+    if (!key_type_from_string(type_name, FALSE, &type) || type == KEY_ANY)
+    {
+        DBG1(DBG_LIB, "wasm_gen_composite: unknown key type '%s'", type_name);
+        goto end;
+    }
+    priv = lib->creds->create(lib->creds, CRED_PRIVATE_KEY, type,
+                              BUILD_KEY_SIZE, 0, BUILD_END);
+    if (!priv)
+    {
+        DBG1(DBG_LIB, "wasm_gen_composite: private key generation failed");
+        goto end;
+    }
+    pub = priv->get_public_key(priv);
+    id = identification_create_from_string((char *)dn);
+    if (!pub || id->get_type(id) != ID_DER_ASN1_DN)
+    {
+        DBG1(DBG_LIB, "wasm_gen_composite: no public key or subject is not a DN");
+        goto end;
+    }
+    /* serial: 8 random bytes, positive (same rule as pki --self) */
+    rng = lib->crypto->create_rng(lib->crypto, RNG_STRONG);
+    if (!rng || !rng->allocate_bytes(rng, 8, &serial))
+    {
+        DESTROY_IF(rng);
+        goto end;
+    }
+    rng->destroy(rng);
+    serial.ptr[0] &= 0x7f;
+    if (!serial.ptr[0])
+    {
+        serial.ptr[0] = 1;
+    }
+    /* default scheme for the key type, as pki's get_default_digest/scheme does */
+    e = signature_schemes_for_key(priv->get_type(priv), priv->get_keysize(priv));
+    if (e->enumerate(e, &sp))
+    {
+        scheme = signature_params_clone(sp);
+    }
+    e->destroy(e);
+    if (!scheme)
+    {
+        DBG1(DBG_LIB, "wasm_gen_composite: no signature scheme for key type");
+        goto end;
+    }
+    cert = lib->creds->create(lib->creds, CRED_CERTIFICATE, CERT_X509,
+                BUILD_SIGNING_KEY, priv, BUILD_PUBLIC_KEY, pub,
+                BUILD_SUBJECT, id,
+                BUILD_NOT_BEFORE_TIME, now - 60,
+                BUILD_NOT_AFTER_TIME,
+                    now + (time_t)(valid_days > 0 ? valid_days : 3650) * 86400,
+                BUILD_SERIAL, serial, BUILD_SIGNATURE_SCHEME, scheme,
+                BUILD_X509_FLAG, ca ? X509_CA : 0,
+                BUILD_PATHLEN, X509_NO_CONSTRAINT,
+                BUILD_END);
+    if (!cert)
+    {
+        DBG1(DBG_LIB, "wasm_gen_composite: generating certificate failed");
+        goto end;
+    }
+    if (!priv->get_encoding(priv, PRIVKEY_PEM, &enc))
+    {
+        DBG1(DBG_LIB, "wasm_gen_composite: encoding private key failed");
+        goto end;
+    }
+    f = fopen(key_path, "w");
+    if (!f || fwrite(enc.ptr, enc.len, 1, f) != 1)
+    {
+        DBG1(DBG_LIB, "wasm_gen_composite: writing %s failed", key_path);
+        if (f) fclose(f);
+        goto end;
+    }
+    fclose(f);
+    chunk_clear(&enc);
+    if (!cert->get_encoding(cert, CERT_PEM, &enc))
+    {
+        DBG1(DBG_LIB, "wasm_gen_composite: encoding certificate failed");
+        goto end;
+    }
+    f = fopen(cert_path, "w");
+    if (!f || fwrite(enc.ptr, enc.len, 1, f) != 1)
+    {
+        DBG1(DBG_LIB, "wasm_gen_composite: writing %s failed", cert_path);
+        if (f) fclose(f);
+        goto end;
+    }
+    fclose(f);
+    pem_out = malloc(enc.len + 1);
+    memcpy(pem_out, enc.ptr, enc.len);
+    pem_out[enc.len] = 0;
+end:
+    chunk_clear(&enc);
+    chunk_free(&serial);
+    DESTROY_IF(cert);
+    DESTROY_IF(id);
+    DESTROY_IF(pub);
+    DESTROY_IF(priv);
+    if (scheme)
+    {
+        signature_params_destroy(scheme);
+    }
+    if (inited_here)
+    {
+        library_deinit();
+    }
+    return pem_out;
+}
+
+/*─────────────────────────────────────────────────────────────────────*/
+/* wasm_tick — timed rekey trigger (initiator only)                    */
+/*─────────────────────────────────────────────────────────────────────*/
+
+/* charon's scheduler and processor never run in this single-threaded build
+ * (messages are processed synchronously inside the receive loop), so
+ * peer_cfg rekey_time / child lifetimes are never acted on. To let the
+ * workshop and the headless test show a real rekey, socket_wasm.c's receive
+ * loop wakes up every wasm_tick_poll_ms() and calls wasm_tick(), which
+ * starts a CHILD_SA rekey WASM_CHILD_REKEY_SECS and an IKE_SA rekey
+ * WASM_IKE_REKEY_SECS seconds after the IKE_SA first shows up ESTABLISHED
+ * (initiator only; a rekey of each kind is done once). Unset = no polling. */
+static int tick_ike_secs, tick_child_secs, tick_cfg_read;
+
+int wasm_tick_poll_ms(void)
+{
+    if (!tick_cfg_read)
+    {
+        const char *i = getenv("WASM_IKE_REKEY_SECS");
+        const char *c = getenv("WASM_CHILD_REKEY_SECS");
+        const char *r = getenv("WASM_ROLE");
+        tick_cfg_read = 1;
+        if (r && !strcmp(r, "initiator"))
+        {
+            tick_ike_secs = i ? atoi(i) : 0;
+            tick_child_secs = c ? atoi(c) : 0;
+        }
+    }
+    return (tick_ike_secs > 0 || tick_child_secs > 0) ? 500 : 0;
+}
+
+void wasm_tick(void)
+{
+    static time_t established_at;
+    static int ike_done, child_done;
+    ike_sa_t *ike_sa;
+    time_t now = time(NULL);
+
+    if (!charon || !charon->ike_sa_manager || !wasm_tick_poll_ms())
+    {
+        return;
+    }
+    ike_sa = charon->ike_sa_manager->checkout_by_name(
+                                    charon->ike_sa_manager, "wasm", FALSE);
+    if (!ike_sa)
+    {
+        return;
+    }
+    if (ike_sa->get_state(ike_sa) == IKE_ESTABLISHED)
+    {
+        if (!established_at)
+        {
+            established_at = now;
+        }
+        if (tick_child_secs > 0 && !child_done &&
+            now - established_at >= tick_child_secs)
+        {
+            enumerator_t *e = ike_sa->create_child_sa_enumerator(ike_sa);
+            child_sa_t *child;
+            protocol_id_t proto = 0;
+            uint32_t spi = 0;
+            if (e->enumerate(e, &child))
+            {
+                proto = child->get_protocol(child);
+                spi = child->get_spi(child, TRUE);
+            }
+            e->destroy(e);
+            child_done = 1;
+            if (spi)
+            {
+                DBG1(DBG_CFG, "WASM: starting CHILD_SA rekey (spi %.8x)", ntohl(spi));
+                ike_sa->rekey_child_sa(ike_sa, proto, spi);
+            }
+        }
+        else if (tick_ike_secs > 0 && !ike_done &&
+                 now - established_at >= tick_ike_secs)
+        {
+            ike_done = 1;
+            DBG1(DBG_CFG, "WASM: starting IKE_SA rekey");
+            ike_sa->rekey(ike_sa);
+        }
+    }
+    charon->ike_sa_manager->checkin(charon->ike_sa_manager, ike_sa);
 }
 
 /*─────────────────────────────────────────────────────────────────────*/

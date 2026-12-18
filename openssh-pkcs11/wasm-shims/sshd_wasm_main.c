@@ -149,6 +149,26 @@ static CK_OBJECT_HANDLE   g_host_key = CK_INVALID_HANDLE;
 #ifndef CKM_ECDSA
 #define CKM_ECDSA 0x00001041UL
 #endif
+#ifndef CKK_EC_EDWARDS
+#define CKK_EC_EDWARDS 0x00000040UL
+#endif
+#ifndef CKM_EC_EDWARDS_KEY_PAIR_GEN
+#define CKM_EC_EDWARDS_KEY_PAIR_GEN 0x00001055UL
+#endif
+#ifndef CKM_EDDSA
+#define CKM_EDDSA 0x00001057UL
+#endif
+/* DER OID for Ed25519 (1.3.101.112) -- one of the two CKA_EC_PARAMS forms OpenSSH's
+ * own pkcs11_fetch_ed25519_pubkey accepts. */
+static const CK_BYTE EC_PARAMS_ED25519[] = { 0x06, 0x03, 0x2b, 0x65, 0x70 };
+/* CKA_ID of the Ed25519 half of a composite key: host id || ".ed25519" (must match
+ * P11_COMPOSITE_ED25519_ID_SUFFIX in patches/apply_mldsa_patches.py). */
+static const CK_BYTE COMPOSITE_ED_ID[] = {
+    's','s','h','d','-','h','o','s','t','-','k','e','y','.','e','d','2','5','5','1','9'
+};
+/* Composite signature domain separation (ssh-mldsa-eddsa.c). */
+#define SM_COMPSIG_PREFIX "CompositeAlgorithmSignatures2025"
+#define SM_COMPSIG_LABEL  "COMPSIG-MLDSA44-Ed25519-SHA512"
 /* DER OID for prime256v1 / NIST P-256 (1.2.840.10045.3.1.7). */
 static const CK_BYTE EC_PARAMS_P256[] = {
     0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07
@@ -162,7 +182,7 @@ static const CK_BYTE EC_PARAMS_P256[] = {
  * runtime via set_handshake_config(); mirrors the table in
  * patches/apply_mldsa_patches.py's PKCS11_CONSTANTS block and
  * native_paramsweep_test.c one-for-one. */
-enum { FAMILY_ECDSA = 0, FAMILY_MLDSA = 1, FAMILY_SLHDSA = 2 };
+enum { FAMILY_ECDSA = 0, FAMILY_MLDSA = 1, FAMILY_SLHDSA = 2, FAMILY_COMPOSITE = 3 };
 struct hostkey_variant {
     const char *hostalg;    /* SSH wire algorithm name */
     int         family;     /* FAMILY_ECDSA / FAMILY_MLDSA / FAMILY_SLHDSA */
@@ -185,6 +205,11 @@ static const struct hostkey_variant HOSTKEY_VARIANTS[] = {
     { "ssh-slh-dsa-sha2-256f",  FAMILY_SLHDSA, CKM_SLH_DSA_KEY_PAIR_GEN, CKM_SLH_DSA, CKP_SLH_DSA_SHA2_256F,   KEY_SLH_DSA_SHA2_256F },
     { "ssh-slh-dsa-shake-256s", FAMILY_SLHDSA, CKM_SLH_DSA_KEY_PAIR_GEN, CKM_SLH_DSA, CKP_SLH_DSA_SHAKE_256S,  KEY_SLH_DSA_SHAKE_256S },
     { "ssh-slh-dsa-shake-256f", FAMILY_SLHDSA, CKM_SLH_DSA_KEY_PAIR_GEN, CKM_SLH_DSA, CKP_SLH_DSA_SHAKE_256F,  KEY_SLH_DSA_SHAKE_256F },
+    /* Stock OpenSSH 10.6 composite (draft-ietf-sshm-composite-sigs). On the token it
+     * is TWO key pairs (ML-DSA-44 + Ed25519, paired by this connector's CKA_ID
+     * convention -- see patches/apply_mldsa_patches.py); keygen_mech/sign_mech/paramset
+     * describe the ML-DSA-44 component. */
+    { "ssh-mldsa44-ed25519",    FAMILY_COMPOSITE, CKM_ML_DSA_KEY_PAIR_GEN, CKM_ML_DSA, CKP_ML_DSA_44,          KEY_MLDSA44_ED25519 },
 };
 #define N_HOSTKEY_VARIANTS (sizeof(HOSTKEY_VARIANTS) / sizeof(HOSTKEY_VARIANTS[0]))
 
@@ -313,6 +338,7 @@ static int sm1_provision(void) {
         };
         memcpy(pub_tmpl, p, sizeof p); npub = 6;
     } else {
+        /* FAMILY_COMPOSITE provisions its ML-DSA-44 half here; the Ed25519 half follows. */
         kt = (g_cfg_variant->family == FAMILY_SLHDSA) ? CKK_SLH_DSA : CKK_ML_DSA;
         CK_ATTRIBUTE p[] = {
             { CKA_CLASS,         &pub_cls, sizeof pub_cls },
@@ -346,6 +372,38 @@ static int sm1_provision(void) {
     { char b[96]; snprintf(b, sizeof b,
         "{\"op\":\"C_GenerateKeyPair\",\"mech\":%ld,\"key\":\"%s\"}", trace_mech, trace_key);
       wasm_emit_event("pkcs11", b); }
+    if (g_cfg_variant->family == FAMILY_COMPOSITE) {
+        /* Second key pair of the composite: Ed25519, CKA_ID = host id || ".ed25519". */
+        CK_KEY_TYPE  ekt = CKK_EC_EDWARDS;
+        CK_MECHANISM egen = { CKM_EC_EDWARDS_KEY_PAIR_GEN, NULL_PTR, 0 };
+        CK_ATTRIBUTE epub[] = {
+            { CKA_CLASS,     &pub_cls, sizeof pub_cls },
+            { CKA_KEY_TYPE,  &ekt,     sizeof ekt     },
+            { CKA_TOKEN,     &yes,     sizeof yes     },
+            { CKA_VERIFY,    &yes,     sizeof yes     },
+            { CKA_EC_PARAMS, (void*)EC_PARAMS_ED25519, sizeof EC_PARAMS_ED25519 },
+            { CKA_ID,        (void*)COMPOSITE_ED_ID, sizeof COMPOSITE_ED_ID },
+        };
+        CK_ATTRIBUTE epriv[] = {
+            { CKA_CLASS,       &priv_cls, sizeof priv_cls },
+            { CKA_KEY_TYPE,    &ekt,      sizeof ekt      },
+            { CKA_TOKEN,       &yes,      sizeof yes      },
+            { CKA_PRIVATE,     &yes,      sizeof yes      },
+            { CKA_SIGN,        &yes,      sizeof yes      },
+            { CKA_EXTRACTABLE, &no,       sizeof no       },
+            { CKA_ID,          (void*)COMPOSITE_ED_ID, sizeof COMPOSITE_ED_ID },
+        };
+        CK_OBJECT_HANDLE ePub = CK_INVALID_HANDLE, ePriv = CK_INVALID_HANDLE;
+        rv = g_p11->C_GenerateKeyPair(g_session, &egen, epub, 6, epriv, 7, &ePub, &ePriv);
+        if (rv != CKR_OK) { emit_rv("C_GenerateKeyPair(ed25519)", rv); return -1; }
+        { char b[112]; snprintf(b, sizeof b,
+            "{\"op\":\"C_GenerateKeyPair\",\"mech\":%ld,\"key\":\"%s (Ed25519 half)\"}",
+            (long)CKM_EC_EDWARDS_KEY_PAIR_GEN, trace_key);
+          wasm_emit_event("pkcs11", b); }
+        wasm_emit_event("provisioned",
+            "{\"key\":\"sshd-host-key\",\"second_key\":\"sshd-host-key.ed25519\",\"token_keys\":2}");
+        return 0;
+    }
     wasm_emit_event("provisioned", "{\"key\":\"sshd-host-key\"}");
     return 0;
 }
@@ -370,7 +428,9 @@ static int pkcs11_find_host_key(void) {
 /* SM1 proof: one single-part C_Sign with the token host key (mechanism per the
  * selected host-key profile). For ECDSA the input is a 32-byte digest; for
  * ML-DSA and SLH-DSA (both pure signature schemes) it is the message itself. */
+static int sm1_prove_sign_composite(void);
 static int sm1_prove_sign(void) {
+    if (g_cfg_variant->family == FAMILY_COMPOSITE) return sm1_prove_sign_composite();
     CK_MECHANISM_TYPE sign_mech = (g_cfg_variant->family == FAMILY_ECDSA) ? CKM_ECDSA
         : (CK_MECHANISM_TYPE)g_cfg_variant->sign_mech;
     CK_MECHANISM mech = { sign_mech, NULL_PTR, 0 };
@@ -386,6 +446,57 @@ static int sm1_prove_sign(void) {
     char buf[64]; snprintf(buf, sizeof buf, "{\"sig_len\":%lu}", (unsigned long)slen);
     wasm_emit_event("host_key_sign", buf);
     free(sig);
+    return 0;
+}
+
+/* SM1 proof for the composite profile: one C_Sign per token key over the same M'
+ * the real signer uses (prefix || label || 0x00 || 64-byte digest stand-in), ML-DSA-44
+ * with the composite label as its context, then Ed25519. Reports the two raw lengths
+ * and their sum (the composite signature is their concatenation). */
+static int sm1_prove_sign_composite(void) {
+    CK_BYTE mprime[sizeof(SM_COMPSIG_PREFIX) - 1 + sizeof(SM_COMPSIG_LABEL) - 1 + 1 + 64];
+    size_t off = 0;
+    memcpy(mprime + off, SM_COMPSIG_PREFIX, sizeof(SM_COMPSIG_PREFIX) - 1); off += sizeof(SM_COMPSIG_PREFIX) - 1;
+    memcpy(mprime + off, SM_COMPSIG_LABEL, sizeof(SM_COMPSIG_LABEL) - 1);   off += sizeof(SM_COMPSIG_LABEL) - 1;
+    mprime[off++] = 0;
+    memset(mprime + off, 0xA5, 64); off += 64;
+
+    /* PKCS#11 v3.2 CK_SIGN_ADDITIONAL_CONTEXT; declared locally because the pkcs11.h
+     * this file compiles against is OpenSSH's bundled pre-v3.2 header. Layout from
+     * src/lib/pkcs11/pkcs11t.h. */
+    struct { CK_ULONG hedgeVariant; CK_BYTE *pContext; CK_ULONG ulContextLen; } ctx;
+    memset(&ctx, 0, sizeof ctx);
+    ctx.hedgeVariant = 0; /* CKH_HEDGE_PREFERRED */
+    ctx.pContext = (CK_BYTE *)SM_COMPSIG_LABEL;
+    ctx.ulContextLen = sizeof(SM_COMPSIG_LABEL) - 1;
+    CK_MECHANISM m1 = { CKM_ML_DSA, &ctx, sizeof ctx };
+    CK_BYTE sig1[4096]; CK_ULONG l1 = sizeof sig1;
+    CK_RV rv = g_p11->C_SignInit(g_session, &m1, g_host_key);
+    if (rv != CKR_OK) { emit_rv("C_SignInit(ML-DSA-44 half)", rv); return -1; }
+    rv = g_p11->C_Sign(g_session, mprime, off, sig1, &l1);
+    if (rv != CKR_OK) { emit_rv("C_Sign(ML-DSA-44 half)", rv); return -1; }
+
+    CK_OBJECT_CLASS cls = CKO_PRIVATE_KEY;
+    CK_ATTRIBUTE tmpl[] = {
+        { CKA_CLASS, &cls, sizeof cls },
+        { CKA_ID,    (void*)COMPOSITE_ED_ID, sizeof COMPOSITE_ED_ID },
+    };
+    CK_OBJECT_HANDLE ed = CK_INVALID_HANDLE; CK_ULONG count = 0;
+    g_p11->C_FindObjectsInit(g_session, tmpl, 2);
+    g_p11->C_FindObjects(g_session, &ed, 1, &count);
+    g_p11->C_FindObjectsFinal(g_session);
+    if (count == 0) { wasm_emit_event("error", "Ed25519 half of composite host key not found on token"); return -1; }
+    CK_MECHANISM m2 = { CKM_EDDSA, NULL_PTR, 0 };
+    CK_BYTE sig2[128]; CK_ULONG l2 = sizeof sig2;
+    rv = g_p11->C_SignInit(g_session, &m2, ed);
+    if (rv != CKR_OK) { emit_rv("C_SignInit(Ed25519 half)", rv); return -1; }
+    rv = g_p11->C_Sign(g_session, mprime, off, sig2, &l2);
+    if (rv != CKR_OK) { emit_rv("C_Sign(Ed25519 half)", rv); return -1; }
+
+    char buf[128]; snprintf(buf, sizeof buf,
+        "{\"sig_len\":%lu,\"mldsa_sig_len\":%lu,\"ed25519_sig_len\":%lu,\"sign_calls\":2}",
+        (unsigned long)(l1 + l2), (unsigned long)l1, (unsigned long)l2);
+    wasm_emit_event("host_key_sign", buf);
     return 0;
 }
 
@@ -548,7 +659,15 @@ static int drive_kex(void) {
     if (server->kex->done && client->kex->done) {
         /* Server reached NEWKEYS: its exchange-hash signature was produced by the token's
          * C_Sign and verified by the client under the host public key. */
-        wasm_emit_event("newkeys", "{\"server\":1,\"client\":1,\"hostsign\":\"C_Sign\"}");
+        /* kex_negotiated / hostkey_negotiated are read back from OpenSSH's own
+         * negotiation result (server->kex), not echoed from the config. */
+        { char b[256]; snprintf(b, sizeof b,
+            "{\"server\":1,\"client\":1,\"hostsign\":\"C_Sign\","
+            "\"kex_negotiated\":\"%s\",\"hostkey_negotiated\":\"%s\",\"token_sign_calls\":%d}",
+            server->kex->name ? server->kex->name : "",
+            server->kex->hostkey_alg ? server->kex->hostkey_alg : "",
+            g_cfg_variant->family == FAMILY_COMPOSITE ? 2 : 1);
+          wasm_emit_event("newkeys", b); }
         /* SM4: continue into real publickey userauth. Same token key serves the user role
          * (its signature also via C_Sign), proving BOTH host- and user-auth are HSM-backed. */
         return do_userauth(client, server, hostkey);

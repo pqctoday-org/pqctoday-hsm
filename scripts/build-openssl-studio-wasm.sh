@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # build-openssl-studio-wasm.sh — Link the OpenSSL Studio engine bundle
-# (`openssl-pkcs11` in engines/bundles.json): the OpenSSL 3.6.3 command-line
+# (`openssl-pkcs11` in engines/bundles.json): the OpenSSL 4.1.1 command-line
 # tool for the browser, with pkcs11-provider and the Rust PKCS#11 engine
 # (softhsmrustv3) linked in statically, plus the C shims the Hub's OpenSSL
 # Studio, TLS, CMS and CMP workshops call.
@@ -20,16 +20,17 @@
 #     scripts/build-openssl-studio-wasm.sh
 #
 # Inputs:
-#   - OpenSSL 3.6.3 source tarball, pinned by SHA-256 (the same pin as
-#     scripts/build-openssl-wasm.sh; the cached tarball is shared with it).
-#     This script configures its own tree WITH the apps, so it cannot reuse
-#     the no-apps library build in deps/openssl-wasm.
+#   - OpenSSL 4.1.1 source tarball, pinned by SHA-256. This bundle carries its
+#     OWN OpenSSL, separate from the 3.5.10 build (scripts/build-openssl-wasm.sh,
+#     deps/openssl-wasm) every other engine uses: the ML-KEM encrypted-
+#     certificate CMP path needs CMS KEMRecipientInfo, which 3.5 lacks and 4.1
+#     has. The tarball is cached in deps/openssl-studio-src, not shared.
+#     This script configures its own tree WITH the apps.
 #   - wasm/openssl-studio/patches/*.patch, applied to the fresh tree.
 #   - wasm/openssl-studio/shims/*.c, the C entry points the Hub calls.
-#   - build-wasm/lib/libpkcs11-provider.a from
-#     scripts/build-pkcs11-provider-wasm.sh (built here if missing; it needs
-#     deps/openssl-wasm from scripts/build-openssl-wasm.sh, also built here if
-#     missing).
+#   - libpkcs11-provider.a, built here by scripts/build-pkcs11-provider-wasm.sh
+#     against THIS script's 4.1.1 headers and libcrypto (never the shared
+#     build-wasm/lib archive, which is compiled against 3.5.10).
 #   - libsofthsmrustv3.a, the Rust engine as a wasm32-unknown-emscripten
 #     staticlib. It is built in the Rust container, not here:
 #       cd rust && cargo rustc --locked --release \
@@ -43,7 +44,6 @@
 #
 # Env overrides:
 #   SOFTHSM_AR=...        path to libsofthsmrustv3.a
-#   PKCS11_PROVIDER_AR=.. path to libpkcs11-provider.a
 #   WORK_DIR=...          isolated disposable OpenSSL source/build folder
 #   STAGING_DIR=...       output folder (default build-wasm/engines-staging)
 #   JOBS=N                make parallelism (default: CPU count)
@@ -53,8 +53,9 @@
 
 set -euo pipefail
 
-OSSL_VERSION=3.6.3
-OSSL_SHA256="243a86649cf6f23eeb6a2ff2456e09e5d77dd9018a54d3d96b0c6bdd6ba6c7f1"
+# Studio's own pin. Deliberately NOT the 3.5.10 pin of build-openssl-wasm.sh.
+OSSL_VERSION=4.1.1
+OSSL_SHA256="cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62"
 OSSL_URL="https://www.openssl.org/source/openssl-${OSSL_VERSION}.tar.gz"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -63,9 +64,9 @@ SHIMS="$STUDIO_DIR/shims"
 PATCH_DIR="$STUDIO_DIR/patches"
 WORK_DIR="${WORK_DIR:-$ROOT/build-wasm/openssl-studio}"
 STAGING_DIR="${STAGING_DIR:-$ROOT/build-wasm/engines-staging}"
-TARBALL_DIR="$ROOT/deps/openssl-src"
+TARBALL_DIR="$ROOT/deps/openssl-studio-src"
 TARBALL="$TARBALL_DIR/openssl-${OSSL_VERSION}.tar.gz"
-PKCS11_PROVIDER_AR="${PKCS11_PROVIDER_AR:-$ROOT/build-wasm/lib/libpkcs11-provider.a}"
+PKCS11_PROVIDER_AR="$ROOT/build-wasm/openssl-studio-lib/libpkcs11-provider.a"
 SOFTHSM_AR="${SOFTHSM_AR:-$ROOT/rust/target/wasm32-unknown-emscripten/release/libsofthsmrustv3.a}"
 JOBS="${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}"
 
@@ -76,17 +77,7 @@ command -v emcc >/dev/null || die "emcc not in PATH (run inside the Emscripten i
 log "emcc: $(emcc --version 2>&1 | head -1)"
 
 # ── Link inputs from this repository ─────────────────────────────────────────
-if [[ ! -f "$ROOT/deps/openssl-wasm/lib/libcrypto.a" && ! -f "$PKCS11_PROVIDER_AR" ]]; then
-    log "deps/openssl-wasm missing; building it (needed by pkcs11-provider)"
-    bash "$ROOT/scripts/build-openssl-wasm.sh"
-fi
-if [[ ! -f "$PKCS11_PROVIDER_AR" ]]; then
-    log "pkcs11-provider archive missing; building it"
-    bash "$ROOT/scripts/build-pkcs11-provider-wasm.sh"
-fi
-[[ -f "$PKCS11_PROVIDER_AR" ]] || die "no pkcs11-provider archive at $PKCS11_PROVIDER_AR"
 [[ -f "$SOFTHSM_AR" ]] || die "no Rust engine staticlib at $SOFTHSM_AR (build it in the Rust container, see header)"
-log "pkcs11-provider : $PKCS11_PROVIDER_AR"
 log "pkcs11 module   : $SOFTHSM_AR"
 for f in tls_simulation.c tls_simulation_hsm.c pkcs11_static_shim.c cms_provider_init.c cmp_simulation.c; do
     [[ -f "$SHIMS/$f" ]] || die "missing shim $SHIMS/$f"
@@ -148,6 +139,22 @@ make -j"$JOBS" libcrypto.a libssl.a apps/libapps.a
 # expected; what matters is that every apps/openssl-bin-*.o is compiled first.
 make -j"$JOBS" apps/openssl >/dev/null 2>&1 || log "apps/openssl link failed (expected); continuing with the custom link"
 ls apps/openssl-bin-*.o >/dev/null 2>&1 || die "no apps/openssl-bin-*.o produced; the OpenSSL build failed earlier than expected"
+
+# ── pkcs11-provider, against this tree's own 4.1.1 headers ───────────────────
+# The provider script wants an install-style layout (lib/libcrypto.a, include/).
+# Point it at the freshly built tree so the archive can never be compiled
+# against another OpenSSL than the one it is linked with.
+P11_OSSL="$WORK_DIR/provider-openssl"
+rm -rf "$P11_OSSL"
+mkdir -p "$P11_OSSL/lib"
+ln -s "$OSSL_SRC/libcrypto.a" "$P11_OSSL/lib/libcrypto.a"
+ln -s "$OSSL_SRC/include" "$P11_OSSL/include"
+log "building pkcs11-provider against OpenSSL ${OSSL_VERSION}"
+FORCE=1 OPENSSL_WASM="$P11_OSSL" OUTPUT_AR="$PKCS11_PROVIDER_AR" \
+    BUILD_DIR="$ROOT/build-wasm/openssl-studio-lib/pkcs11-provider" \
+    bash "$ROOT/scripts/build-pkcs11-provider-wasm.sh"
+[[ -f "$PKCS11_PROVIDER_AR" ]] || die "no pkcs11-provider archive at $PKCS11_PROVIDER_AR"
+log "pkcs11-provider : $PKCS11_PROVIDER_AR"
 
 # ── Shims ────────────────────────────────────────────────────────────────────
 log "compiling shims"

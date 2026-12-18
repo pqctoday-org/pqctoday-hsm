@@ -7,6 +7,112 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+### Changed — rebuilt on OpenSSL 3.5.10 and Emscripten 6.0.10 (2026-12-18)
+
+- The WASM program now links the OpenSSL 3.5.10 archive that
+  `scripts/build-openssl-wasm.sh` pins, and was built inside the Emscripten
+  image the gate pins by digest (emsdk 6.0.10). No OpenSSH patch or shim needed
+  a change for OpenSSL 3.5.
+- `scripts/build-wasm.sh` adds `-s DEFAULT_TO_CXX=1` to the link flags. The
+  softhsmv3 static archive is C++ and OpenSSH links with `emcc`; on Emscripten
+  6.0.10 the link stopped on undefined `operator new` / `std::__2` symbols
+  without it.
+- `sm1`, `sm5`, `sm6` (11 parameter sets) and `sm7` (5 selections and the
+  negative control) pass on this build. The native sweep
+  (`scripts/native-verify-paramsweep.sh`) was not re-run on OpenSSL 3.5.10.
+
+### Changed — OpenSSH base moved from 10.3p1 to 10.6p2 (2026-12-18)
+
+- `scripts/build-wasm.sh` and `scripts/native-verify-paramsweep.sh` now pin
+  `OPENSSH_VERSION="V_10_6_P2"` (commit
+  `d449e662b6b8b8cb20e852d8084c269af1c5e8f1`). `NOTICE` and
+  `engines/notices/components.json` name the new version. Upstream's `LICENCE`
+  text is byte-identical between the two tags, so `LICENSE` is unchanged.
+- The existing ML-DSA and SLH-DSA patch set applied to 10.6p2 **without any
+  change**: all 21 existing anchors in `patches/apply_mldsa_patches.py` matched,
+  and `patches/ssh-mldsa.c`, `patches/ssh-slhdsa.c` and the WASM shims compiled
+  as they were. The unchanged patch set built on 10.6p2 passed
+  `sm1-smoke.cjs` and all 11 variants of `sm6-paramsweep-smoke.cjs` before any
+  of the additions below were made.
+- Notices: OpenSSH bundles MIT-licensed libcrux code (`libcrux_internal.h`,
+  Cryspen) that is compiled into the binary and that upstream's `LICENCE` file
+  does not reproduce. Its licence text now travels with the `openssh`
+  component (`engines/notices/texts/openssh-libcrux/LICENSE-MIT.txt`).
+- `sm6-paramsweep-smoke.cjs` was executed for the first time (it had only been
+  checked through the native port until now): 11/11.
+
+### Added — token signing for `ssh-mldsa44-ed25519` (2026-12-18)
+
+OpenSSH 10.6 ships the composite key type `ssh-mldsa44-ed25519`
+(draft-ietf-sshm-composite-sigs; in 10.6p2 it is in the default
+`HostKeyAlgorithms` / `PubkeyAcceptedAlgorithms` lists). Stock OpenSSH signs it
+**in software only** (`ssh-mldsa-eddsa.c`; the private key is two 32-byte seeds
+in process memory) and its `ssh-pkcs11.c` has no support for it.
+
+- `patches/apply_mldsa_patches.py` — 4 new anchors (25 in total), all in
+  `ssh-pkcs11.c`:
+  - `pkcs11_compose_mldsa44_ed25519()`: after the per-object enumeration,
+    presents an ML-DSA-44 key (`CKA_ID = X`) and an Ed25519 key
+    (`CKA_ID = X || ".ed25519"`) on the same token as one
+    `KEY_MLDSA44_ED25519` key. **This pairing is this connector's own
+    convention**: PKCS#11 v3.2 has no composite key type.
+  - `pkcs11_sign_mldsa44_ed25519()`: builds `M'` (prefix, label, zero-length
+    context, SHA-512 of the message) in software, then makes two token calls,
+    `C_Sign(CKM_ML_DSA)` with the composite label as the ML-DSA context
+    (`CK_SIGN_ADDITIONAL_CONTEXT`) and `C_Sign(CKM_EDDSA)`, and concatenates
+    the results (2420 + 64 bytes). Neither private key leaves the token.
+  - dispatch in `pkcs11_sign()`.
+  The public key and signature bytes are the stock wire format; verification
+  is stock OpenSSH's unmodified software verifier.
+- `wasm-shims/sshd_wasm_main.c` — new `HOSTKEY_VARIANTS` entry
+  `ssh-mldsa44-ed25519` (family `FAMILY_COMPOSITE`): provisions the two key
+  pairs, proves one `C_Sign` per key, and runs host-key and user
+  authentication through the path above.
+
+### Added — KEX selection checks, `sntrup761x25519-sha512` (2026-12-18)
+
+- No build change was needed for `sntrup761x25519-sha512` (RFC 9941): stock
+  OpenSSH compiles it in, and `set_handshake_config()` already passes any
+  single KEX name through. The 10.3p1 bundle the Hub ships today also
+  completes a real handshake with it. What was missing was a test, and a way
+  to see what was actually negotiated.
+- The `newkeys` event now also carries `kex_negotiated` and
+  `hostkey_negotiated`, read back from OpenSSH's own negotiation result
+  (`server->kex`), and `token_sign_calls` (2 for the composite key, else 1).
+  For the composite key, `host_key_sign` also carries `mldsa_sig_len`,
+  `ed25519_sig_len` and `sign_calls`, and `provisioned` carries `second_key`
+  and `token_keys`. Existing fields are unchanged.
+
+### Tests (2026-12-18)
+
+- `sm7-hybrid-sntrup-smoke.cjs` (new, WASM): the composite key with
+  `mlkem768x25519-sha256`, `sntrup761x25519-sha512` and `curve25519-sha256`;
+  `sntrup761x25519-sha512` with `ssh-mldsa-65` and `ecdsa-sha2-nistp256`; and
+  a negative control (an unknown KEX name must not reach NEWKEYS). Asserts the
+  negotiated names, the 2484-byte signature, and, from the PKCS#11 trace, that
+  each composite signature is one `CKM_ML_DSA` `C_Sign` (2420 bytes) plus one
+  `CKM_EDDSA` `C_Sign` (64 bytes) over the same 127-byte `M'`.
+- `patches/native_paramsweep_test.c`: 14 handshakes (the 11 parameter sets,
+  the composite key, and `sntrup761x25519-sha512` with `ssh-mldsa-65` and with
+  the composite key), each asserting the negotiated names. For the composite
+  key it also checks that the token key holds no private seeds in memory,
+  that stock OpenSSH's software verifier accepts the token-made signature,
+  that a one-bit change in either half or a different message is rejected,
+  and that a stock software key's signature has the same size and does not
+  cross-verify.
+- `scripts/native-verify-paramsweep.sh` now also runs on Linux (it adds
+  `OPENSSL_DIR/lib` to the loader path) and uses its own source tree
+  (`build/openssh-src-native`, override with `OPENSSH_SRC`) so it no longer
+  shares one with the WASM build.
+
+### Not included
+
+- `mlkem768nistp256-sha256`, `mlkem1024nistp384-sha384` (RFC 10042) and pure
+  ML-KEM key exchange: OpenSSH 10.6p2 does not implement them.
+- `ssh-mldsa87-p384` (the second composite in the draft) and composite
+  certificates on the token: OpenSSH 10.6p2 implements neither as a key type
+  this connector could back.
+
 ### Added — ML-DSA-44/87 and 8-of-12 SLH-DSA parameter set coverage (2026-08-31)
 
 This connector previously wired only ML-DSA-65 and SLH-DSA-SHA2-128s, even

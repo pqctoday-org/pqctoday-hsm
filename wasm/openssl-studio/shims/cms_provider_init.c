@@ -719,7 +719,7 @@ int pqctoday_composite_cms_verify(const char *composite_oid,
     if (cert == NULL) { rc = -30; goto done; }
 
     /* 2. Extract SPKI BIT STRING bytes from the cert. */
-    X509_PUBKEY *xpubkey = X509_get_X509_PUBKEY(cert);
+    const X509_PUBKEY *xpubkey = X509_get_X509_PUBKEY(cert);
     if (xpubkey == NULL) { rc = -31; goto done; }
     const unsigned char *spki_bytes = NULL;
     int spki_len = 0;
@@ -767,15 +767,16 @@ int pqctoday_composite_cms_verify(const char *composite_oid,
     CMS_SignerInfo *si = sk_CMS_SignerInfo_value(sinfos, 0);
 
     ASN1_OCTET_STRING *sig_os = CMS_SignerInfo_get0_signature(si);
-    if (sig_os == NULL || sig_os->data == NULL) { rc = -34; goto done; }
+    if (sig_os == NULL || ASN1_STRING_get0_data(sig_os) == NULL) { rc = -34; goto done; }
 
-    if ((size_t)sig_os->length <= mldsa_sig_bytes) {
+    if ((size_t)ASN1_STRING_length(sig_os) <= mldsa_sig_bytes) {
         rc = -35;
         goto done;
     }
-    size_t classical_sig_len = (size_t)sig_os->length - mldsa_sig_bytes;
-    combined_sig = sig_os->data;
-    combined_sig_len = sig_os->length;
+    size_t classical_sig_len = (size_t)ASN1_STRING_length(sig_os) - mldsa_sig_bytes;
+    /* ASN1_STRING is opaque from OpenSSL 4.0: use the accessors (valid on 3.x too). */
+    combined_sig = (unsigned char *)ASN1_STRING_get0_data(sig_os);
+    combined_sig_len = ASN1_STRING_length(sig_os);
 
     /* 6. Extract the eContent payload. CMS_get0_eContent returns the
      * embedded payload bytes when the eContent is present (non-detached). */
@@ -785,8 +786,8 @@ int pqctoday_composite_cms_verify(const char *composite_oid,
             rc = -34;
             goto done;
         }
-        content_buf = (*econ)->data;
-        content_len = (long)(*econ)->length;
+        content_buf = (unsigned char *)ASN1_STRING_get0_data(*econ);
+        content_len = (long)ASN1_STRING_length(*econ);
     }
 
     /* 7. Compute M' over the content. */

@@ -1,28 +1,33 @@
 #!/usr/bin/env bash
-# build-openssl-wasm.sh — Build OpenSSL 3.6.3 as a static WASM library.
+# build-openssl-wasm.sh — Build OpenSSL 3.5.10 as a static WASM library.
 #
 # Output: deps/openssl-wasm/lib/libcrypto.a  (+ headers in deps/openssl-wasm/include/)
 # Idempotent: skips the build if the output already exists.
 #
 # Requirements: emcc 3.x+ in PATH.
 #
-# 2026-07-29: bumped 3.6.2 -> 3.6.3 (drop-in CVE/bugfix patch release, same
-# Configure line, no API change). NOT a jump to OpenSSL 4: a same-day
+# 2026-12-18: moved 3.6.3 -> 3.5.10. OpenSSL 3.6 reached end of life on
+# 2026-11-01 and gets no more security fixes; the project now follows the 3.5
+# long-term-support line (supported to 2030-04-08). 3.5 carries every PQC
+# algorithm this project uses (ML-KEM, ML-DSA, SLH-DSA, the ML-KEM hybrid TLS
+# groups, KMAC, AES-GCM-SIV); the same Configure line below works unchanged.
+# What 3.6 had and 3.5 does not: native LMS verification, the security-category
+# and KEM-recipient-info key parameters, and the derive-to-SKEY KDF calls. The
+# engines do not need them; the LMS cross-check uses a separate test-only
+# OpenSSL 3.6 (scripts/gate-container/openssl-lms-oracle.sh), never linked here.
+#
+# Earlier note (2026-07-29, still true): NOT a jump to OpenSSL 4. A same-day
 # evidence-backed audit (pqctoday-sandbox/docs/pqc-upgrade-plan-07272026.md)
 # built 3.6.2 and 4.0.1 side-by-side with this project's exact Configure
 # flags and found 4.0's only additions are curveSM2/curveSM2MLKEM768
 # (unused Chinese national crypto) + an ML-DSA-MU digest — SLH-DSA tables
 # byte-identical, net PQC gain zero — while breaking 5 of 7 downstream
-# consumers (removed ENGINE_* API, SONAME .so.3->.so.4). Also note: 3.6.x
-# is NOT the OpenSSL LTS branch (EOLs 2026-11-01); 3.5.x is LTS to
-# 2030-04-08 and already carries every PQC algorithm this project uses.
-# Migrating branches was explicitly deferred, not rejected — flagged as a
-# separate decision from this patch bump.
+# consumers (removed ENGINE_* API, SONAME .so.3->.so.4).
 
 set -euo pipefail
 
-OSSL_VERSION=3.6.3
-OSSL_SHA256="243a86649cf6f23eeb6a2ff2456e09e5d77dd9018a54d3d96b0c6bdd6ba6c7f1"
+OSSL_VERSION=3.5.10
+OSSL_SHA256="809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"

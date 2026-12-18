@@ -5,7 +5,8 @@
  *
  * Copyright (C) secunet Security Networks AG
  *
- * Modified by PQC Today, LLC, 2026: ML-DSA, SLH-DSA, Ed448 and Ed25519 signing through the token.
+ * Modified by PQC Today, LLC, 2026: SLH-DSA, Ed448 and Ed25519 signing through
+ * the token (ML-DSA is handled upstream since strongSwan 6.2.0).
  *
  * This program is free software; you can redistribute it and/or modify it
  * under the terms of the GNU General Public License as published by the
@@ -47,6 +48,7 @@
 
 #include <utils/debug.h>
 #include <asn1/asn1.h>
+#include <credentials/keys/signature_params.h>
 
 typedef struct private_pkcs11_private_key_t private_pkcs11_private_key_t;
 
@@ -197,22 +199,21 @@ CK_MECHANISM_PTR pkcs11_signature_scheme_to_mech(pkcs11_library_t *p11,
 		{SIGN_ECDSA_521,				{CKM_ECDSA,				NULL, 0},
 		 KEY_ECDSA, 521,									HASH_SHA512},
 		{SIGN_ML_DSA_44,				{CKM_ML_DSA,			NULL, 0},
-		 KEY_ML_DSA_44, 0,								  HASH_IDENTITY},
+		 KEY_ML_DSA_44, 0,								   HASH_UNKNOWN},
 		{SIGN_ML_DSA_65,				{CKM_ML_DSA,			NULL, 0},
-		 KEY_ML_DSA_65, 0,								  HASH_IDENTITY},
+		 KEY_ML_DSA_65, 0,								   HASH_UNKNOWN},
 		{SIGN_ML_DSA_87,				{CKM_ML_DSA,			NULL, 0},
-		 KEY_ML_DSA_87, 0,								  HASH_IDENTITY},
+		 KEY_ML_DSA_87, 0,								   HASH_UNKNOWN},
 		{SIGN_SLH_DSA_SHA2_128S,		{CKM_SLH_DSA,			NULL, 0},
-		 KEY_SLH_DSA_SHA2_128S, 0,						  HASH_IDENTITY},
+		 KEY_SLH_DSA_SHA2_128S, 0,						   HASH_UNKNOWN},
 		{SIGN_SLH_DSA_SHA2_192S,		{CKM_SLH_DSA,			NULL, 0},
-		 KEY_SLH_DSA_SHA2_192S, 0,						  HASH_IDENTITY},
+		 KEY_SLH_DSA_SHA2_192S, 0,						   HASH_UNKNOWN},
 		{SIGN_SLH_DSA_SHA2_256S,		{CKM_SLH_DSA,			NULL, 0},
-		 KEY_SLH_DSA_SHA2_256S, 0,						  HASH_IDENTITY},
+		 KEY_SLH_DSA_SHA2_256S, 0,						   HASH_UNKNOWN},
 		{SIGN_ED448,					{CKM_EDDSA,				NULL, 0},
-		 KEY_ED448, 0,									  HASH_IDENTITY},
+		 KEY_ED448, 0,									   HASH_UNKNOWN},
 		{SIGN_ED25519,					{CKM_EDDSA,				NULL, 0},
-		 KEY_ED25519, 0,									HASH_IDENTITY},
-
+		 KEY_ED25519, 0,								   HASH_UNKNOWN},
 	};
 
 	CK_MECHANISM_PTR mechanism;
@@ -363,32 +364,47 @@ CK_MECHANISM_PTR pkcs11_signature_scheme_to_mech(pkcs11_library_t *p11,
 				mechanism->pParameter = rsa_pkcs_pss_params;
 				mechanism->ulParameterLen = sizeof(CK_RSA_PKCS_PSS_PARAMS);
 			}
+			else if (scheme == SIGN_ML_DSA_44 ||
+					 scheme == SIGN_ML_DSA_65 ||
+					 scheme == SIGN_ML_DSA_87)
+			{
+				pqc_params_t pqc_params;
+				CK_SIGN_ADDITIONAL_CONTEXT *ctx_params;
+
+				if (!pqc_params_create(params, &pqc_params))
+				{
+					free(mechanism);
+					return NULL;
+				}
+				INIT_EXTRA(ctx_params, pqc_params.ctx.len,
+					.hedgeVariant = CKH_HEDGE_REQUIRED,
+					.ulContextLen = pqc_params.ctx.len,
+				);
+				if (pqc_params.deterministic)
+				{
+					ctx_params->hedgeVariant = CKH_DETERMINISTIC_REQUIRED;
+				}
+				if (pqc_params.ctx.len)
+				{
+					ctx_params->pContext = (CK_BYTE_PTR)(ctx_params + 1);
+					memcpy(ctx_params->pContext, pqc_params.ctx.ptr,
+						   pqc_params.ctx.len);
+				}
+				pqc_params_free(&pqc_params);
+				mechanism->pParameter = ctx_params;
+				mechanism->ulParameterLen = sizeof(CK_SIGN_ADDITIONAL_CONTEXT);
+			}
 			else if (scheme == SIGN_ED448 || scheme == SIGN_ED25519)
 			{
-				/* RFC 8032 §5.2 — Ed448 ("PureEdDSA on Curve448") ALWAYS
-				 * carries a context octet string in its dom4 prefix, empty
-				 * or not; unlike Ed25519, there is no context-less "pure"
-				 * variant of Ed448 at all. PKCS#11 v3.2 Table 73 marks
-				 * CK_EDDSA_PARAMS "Required" for the Ed448 scheme (phFlag
-				 * FALSE, empty context data is fine — that is exactly RFC
-				 * 8032 §7.4's own "Blank" test vector), so build a real,
-				 * explicit CK_EDDSA_PARAMS rather than leaving pParameter
-				 * NULL. Heap-allocated (not a static/const struct) because
-				 * the sign()/verify() callers below unconditionally
-				 * free(mechanism->pParameter) once done with it.
-				 *
-				 * SIGN_ED25519 shares this branch: strongSwan's
-				 * signature_scheme_t has no separate "Ed25519ctx" value and
-				 * no params type carrying an RFC 8032 context string (see
-				 * tests/README.md's "Known gaps" note), so the ONLY EdDSA
-				 * scheme reachable through private_key_t.sign()/
-				 * public_key_t.verify() is plain Ed25519 — always an empty
-				 * context, same as here. This engine's own CKM_EDDSA
-				 * dispatch (src/lib/crypto/OSSLEDDSA.cpp's resolveInstance)
-				 * resolves phFlag=FALSE + zero-length context to plain
-				 * "Ed25519" for a 32-byte key, exactly like it resolves the
-				 * same shape to plain "Ed448" for a 57-byte key — so one
-				 * CK_EDDSA_PARAMS construction here is correct for both. */
+				/* RFC 8032 §5.2: Ed448 always carries a (possibly empty)
+				 * context in its dom4 prefix, and PKCS#11 v3.2 marks
+				 * CK_EDDSA_PARAMS "Required" for Ed448, so pass an explicit
+				 * phFlag=FALSE / empty-context parameter. strongSwan has no
+				 * Ed25519ctx scheme or context-carrying params type, so the
+				 * same construction is correct for plain Ed25519 (the token's
+				 * CKM_EDDSA dispatch resolves it to plain Ed25519 for a
+				 * 32-byte key). Heap-allocated because sign()/verify() free
+				 * mechanism->pParameter. */
 				INIT(eddsa_params,
 					.phFlag = CK_FALSE,
 					.ulContextDataLen = 0,
@@ -396,7 +412,6 @@ CK_MECHANISM_PTR pkcs11_signature_scheme_to_mech(pkcs11_library_t *p11,
 				);
 				mechanism->pParameter = eddsa_params;
 				mechanism->ulParameterLen = sizeof(CK_EDDSA_PARAMS);
-				hash_alg = mappings[i].hash;
 			}
 			else
 			{
@@ -479,8 +494,8 @@ METHOD(private_key_t, sign, bool,
 {
 	CK_MECHANISM_PTR mechanism;
 	CK_SESSION_HANDLE session;
-	CK_BYTE_PTR buf;
-	CK_ULONG len;
+	CK_BYTE_PTR buf = NULL;
+	CK_ULONG len = 0;
 	CK_RV rv;
 	hash_algorithm_t hash_alg;
 	chunk_t hash = chunk_empty;
@@ -514,7 +529,7 @@ METHOD(private_key_t, sign, bool,
 		DBG1(DBG_LIB, "C_SignInit() failed: %N", ck_rv_names, rv);
 		goto end;
 	}
-	if (hash_alg != HASH_UNKNOWN && hash_alg != HASH_IDENTITY)
+	if (hash_alg != HASH_UNKNOWN)
 	{
 		hasher_t *hasher;
 
@@ -543,41 +558,12 @@ METHOD(private_key_t, sign, bool,
 		}
 		data = hash;
 	}
-	switch (scheme)
+	rv = this->lib->f->C_Sign(session, data.ptr, data.len, NULL, &len);
+	if (rv == CKR_OK)
 	{
-		case SIGN_ML_DSA_44:
-		case SIGN_ML_DSA_65:
-		case SIGN_ML_DSA_87:
-		case SIGN_SLH_DSA_SHA2_128S:
-		case SIGN_SLH_DSA_SHA2_192S:
-		case SIGN_SLH_DSA_SHA2_256S:
-			/* ML-DSA (2420/3293/4595 B) and SLH-DSA (7856/16224/29792 B)
-			 * signatures are fixed per variant but cannot be derived from
-			 * public key size. Query the token for the required buffer first. */
-			len = 0;
-			rv = this->lib->f->C_Sign(session, data.ptr, data.len, NULL, &len);
-			if (rv != CKR_OK || len == 0)
-			{
-				DBG1(DBG_LIB, "C_Sign() size query failed: %N", ck_rv_names, rv);
-				this->lib->f->C_CloseSession(session);
-				goto end;
-			}
-			break;
-		default:
-			len = (get_keysize(this) + 7) / 8;
-			if (this->type == KEY_ECDSA || this->type == KEY_ED448 ||
-				this->type == KEY_ED25519)
-			{	/* signature is twice the length of the base point order
-				 * (ECDSA r||s) resp. twice the encoded public key length
-				 * (Ed448: 57-byte key -> 114-byte R||S signature, RFC 8032
-				 * §5.2.6; Ed25519: 32-byte key -> 64-byte R||S signature,
-				 * RFC 8032 §5.1.6) */
-				len *= 2;
-			}
-			break;
+		buf = malloc(len);
+		rv = this->lib->f->C_Sign(session, data.ptr, data.len, buf, &len);
 	}
-	buf = malloc(len);
-	rv = this->lib->f->C_Sign(session, data.ptr, data.len, buf, &len);
 	this->lib->f->C_CloseSession(session);
 	chunk_free(&hash);
 	if (rv != CKR_OK)
@@ -592,19 +578,12 @@ METHOD(private_key_t, sign, bool,
 		case SIGN_ECDSA_WITH_SHA256_DER:
 		case SIGN_ECDSA_WITH_SHA384_DER:
 		case SIGN_ECDSA_WITH_SHA512_DER:
-		{
-			chunk_t r, s;
-
-			/* return an ASN.1 encoded sequence of integers r and s, removing
-			 * any zero-padding */
 			len /= 2;
-			r = chunk_skip_zero(chunk_create(buf, len));
-			s = chunk_skip_zero(chunk_create(buf+len, len));
 			*signature = asn1_wrap(ASN1_SEQUENCE, "mm",
-								   asn1_integer("c", r), asn1_integer("c", s));
+								asn1_integer("c", chunk_create(buf, len)),
+								asn1_integer("c", chunk_create(buf+len, len)));
 			free(buf);
 			break;
-		}
 		default:
 			*signature = chunk_create(buf, len);
 			break;
@@ -916,22 +895,11 @@ static pkcs11_library_t* find_lib_and_keyid_by_skid(chunk_t keyid_chunk,
 }
 
 /**
- * The two CKA_EC_PARAMS encodings this connector's softhsmv3 target
- * actually produces for CKK_EC_EDWARDS Ed448/Ed25519 keys, confirmed by
- * direct C_GetAttributeValue readback against a CKM_EC_EDWARDS_KEY_PAIR_GEN
- * keypair: the PRIVATE key object's CKA_EC_PARAMS is always the DER
- * PrintableString "edwards448"/"edwards25519" (src/lib/SoftHSM_keygen.cpp's
- * generateED() normalises it on output, via OSSL::oid2ByteString, regardless
- * of what the caller's private-key template supplied — indeed a
- * caller-supplied CKA_EC_PARAMS on the private-key template is rejected
- * outright, see find_key() below), while the PUBLIC key object's
- * CKA_EC_PARAMS is stored verbatim as whatever the caller's public-key
- * template supplied at generation time — the RFC 8410 id-Ed448/id-Ed25519
- * OID DER in this connector's own create_ed448_key()/find_ed448_key()/
- * create_ed25519_key()/find_ed25519_key() (pkcs11_public_key.c) and in
- * strongswan-pkcs11/tests/keygen_pkcs11_key.c. Both are matched here so
- * this recognises an Ed448/Ed25519 key regardless of which encoding
- * produced it.
+ * The CKA_EC_PARAMS encodings softhsmv3 produces for CKK_EC_EDWARDS keys: the
+ * private key object carries the DER PrintableString "edwards448"/
+ * "edwards25519", the public key object whatever the creator supplied (the
+ * RFC 8410 id-Ed448/id-Ed25519 OID DER in this plugin). Match both so an
+ * Ed448/Ed25519 key is recognised whichever encoding produced it.
  */
 static const unsigned char ed448_ec_params_printable[] = {
 	0x13, 0x0a, 'e', 'd', 'w', 'a', 'r', 'd', 's', '4', '4', '8'
@@ -942,9 +910,6 @@ static const unsigned char ed25519_ec_params_printable[] = {
 };
 static const unsigned char ed25519_ec_params_oid[] = {0x06, 0x03, 0x2b, 0x65, 0x70};
 
-/**
- * See the comment on ed448_ec_params_printable/ed448_ec_params_oid above.
- */
 static bool is_ed448_ec_params(chunk_t ecparams)
 {
 	return (ecparams.len == sizeof(ed448_ec_params_printable) &&
@@ -955,10 +920,6 @@ static bool is_ed448_ec_params(chunk_t ecparams)
 				 sizeof(ed448_ec_params_oid)));
 }
 
-/**
- * See the comment on ed25519_ec_params_printable/ed25519_ec_params_oid
- * above.
- */
 static bool is_ed25519_ec_params(chunk_t ecparams)
 {
 	return (ecparams.len == sizeof(ed25519_ec_params_printable) &&
@@ -982,132 +943,74 @@ static bool find_key(private_pkcs11_private_key_t *this, chunk_t keyid)
 	CK_OBJECT_HANDLE object;
 	CK_KEY_TYPE type;
 	CK_BBOOL reauth = FALSE;
+	CK_ULONG param_set = 0;
 	CK_ATTRIBUTE attr[] = {
 		{CKA_KEY_TYPE, &type, sizeof(type)},
+		{CKA_PARAMETER_SET, &param_set, sizeof(param_set)},
 		{CKA_ALWAYS_AUTHENTICATE, &reauth, sizeof(reauth)},
 	};
 	enumerator_t *enumerator;
 	int count = countof(attr);
-	bool found = FALSE;
 
 	/* do not use CKA_ALWAYS_AUTHENTICATE if not supported */
 	if (!(this->lib->get_features(this->lib) & PKCS11_ALWAYS_AUTH_KEYS))
 	{
+		attr[2].ulValueLen = CK_UNAVAILABLE_INFORMATION;
 		count--;
 	}
+
 	enumerator = this->lib->create_object_enumerator(this->lib,
 							this->session, tmpl, countof(tmpl), attr, count);
 	if (enumerator->enumerate(enumerator, &object) &&
 		attr[0].ulValueLen != CK_UNAVAILABLE_INFORMATION)
 	{
-		this->type = KEY_RSA;
 		switch (type)
 		{
+			case CKK_RSA:
+				this->type = KEY_RSA;
+				break;
 			case CKK_ECDSA:
 				this->type = KEY_ECDSA;
-				/* fall-through */
-			case CKK_RSA:
-				if (attr[1].ulValueLen != CK_UNAVAILABLE_INFORMATION)
-				{
-					this->reauth = reauth;
-				}
-				this->object = object;
-				found = TRUE;
 				break;
 			case CKK_ML_DSA:
-			{
-				CK_ML_DSA_PARAMETER_SET_TYPE param_set = 0;
-				CK_ATTRIBUTE attr_ps[] = {
-					{CKA_PARAMETER_SET, &param_set, sizeof(param_set)},
-				};
-				if (this->lib->f->C_GetAttributeValue(this->session, object,
-												attr_ps, 1) != CKR_OK)
+				if (attr[1].ulValueLen != CK_UNAVAILABLE_INFORMATION)
 				{
-					DBG1(DBG_CFG, "PKCS#11 CKA_PARAMETER_SET missing on "
-						 "CKK_ML_DSA key");
-					break;
-				}
-				switch (param_set)
-				{
-					case CKP_ML_DSA_44:
-						this->type = KEY_ML_DSA_44;
-						break;
-					case CKP_ML_DSA_65:
-						this->type = KEY_ML_DSA_65;
-						break;
-					case CKP_ML_DSA_87:
-						this->type = KEY_ML_DSA_87;
-						break;
-					default:
-						DBG1(DBG_CFG, "PKCS#11 unknown ML-DSA parameter set: %lu",
-							 param_set);
-						break;
-				}
-				if (this->type != KEY_RSA)
-				{
-					if (attr[1].ulValueLen != CK_UNAVAILABLE_INFORMATION)
+					switch (param_set)
 					{
-						this->reauth = reauth;
+						case CKP_ML_DSA_44:
+							this->type = KEY_ML_DSA_44;
+							break;
+						case CKP_ML_DSA_65:
+							this->type = KEY_ML_DSA_65;
+							break;
+						case CKP_ML_DSA_87:
+							this->type = KEY_ML_DSA_87;
+							break;
 					}
-					this->object = object;
-					found = TRUE;
 				}
 				break;
-			}
 			case CKK_SLH_DSA:
-			{
-				CK_SLH_DSA_PARAMETER_SET_TYPE param_set = 0;
-				CK_ATTRIBUTE attr_ps[] = {
-					{CKA_PARAMETER_SET, &param_set, sizeof(param_set)},
-				};
-				if (this->lib->f->C_GetAttributeValue(this->session, object,
-												attr_ps, 1) != CKR_OK)
+				if (attr[1].ulValueLen != CK_UNAVAILABLE_INFORMATION)
 				{
-					DBG1(DBG_CFG, "PKCS#11 CKA_PARAMETER_SET missing on "
-						 "CKK_SLH_DSA key");
-					break;
-				}
-				switch (param_set)
-				{
-					case CKP_SLH_DSA_SHA2_128S:
-						this->type = KEY_SLH_DSA_SHA2_128S;
-						break;
-					case CKP_SLH_DSA_SHA2_192S:
-						this->type = KEY_SLH_DSA_SHA2_192S;
-						break;
-					case CKP_SLH_DSA_SHA2_256S:
-						this->type = KEY_SLH_DSA_SHA2_256S;
-						break;
-					default:
-						DBG1(DBG_CFG, "PKCS#11 unknown SLH-DSA parameter set: %lu",
-							 param_set);
-						break;
-				}
-				if (this->type != KEY_RSA)
-				{
-					if (attr[1].ulValueLen != CK_UNAVAILABLE_INFORMATION)
+					switch (param_set)
 					{
-						this->reauth = reauth;
+						case CKP_SLH_DSA_SHA2_128S:
+							this->type = KEY_SLH_DSA_SHA2_128S;
+							break;
+						case CKP_SLH_DSA_SHA2_192S:
+							this->type = KEY_SLH_DSA_SHA2_192S;
+							break;
+						case CKP_SLH_DSA_SHA2_256S:
+							this->type = KEY_SLH_DSA_SHA2_256S;
+							break;
 					}
-					this->object = object;
-					found = TRUE;
 				}
 				break;
-			}
 			case CKK_EC_EDWARDS:
 			{
 				chunk_t ecparams;
 
-				/* Curve is carried in CKA_EC_PARAMS, matching this
-				 * connector's own ECDSA convention of keying off that
-				 * attribute (parse_ecdsa_public_key/keylen_from_ecparams in
-				 * pkcs11_public_key.c) rather than CKK_ML_DSA/CKK_SLH_DSA's
-				 * CKA_PARAMETER_SET — but compared against exact bytes, not
-				 * ASN.1-parsed, since this engine's actual on-token encoding
-				 * is a DER PrintableString or OID DER depending on how the
-				 * key was created (see is_ed448_ec_params()/
-				 * is_ed25519_ec_params() above). Both Ed448 and Ed25519 are
-				 * recognised here. */
+				/* the curve is carried in CKA_EC_PARAMS */
 				if (this->lib->get_ck_attribute(this->lib, this->session,
 												object, CKA_EC_PARAMS,
 												&ecparams))
@@ -1122,24 +1025,23 @@ static bool find_key(private_pkcs11_private_key_t *this, chunk_t keyid)
 					}
 					chunk_free(&ecparams);
 				}
-				if (this->type != KEY_RSA)
-				{
-					if (attr[1].ulValueLen != CK_UNAVAILABLE_INFORMATION)
-					{
-						this->reauth = reauth;
-					}
-					this->object = object;
-					found = TRUE;
-				}
 				break;
 			}
 			default:
 				DBG1(DBG_CFG, "PKCS#11 key type %d not supported", type);
 				break;
 		}
+		if (this->type != KEY_ANY)
+		{
+			if (attr[2].ulValueLen != CK_UNAVAILABLE_INFORMATION)
+			{
+				this->reauth = reauth;
+			}
+			this->object = object;
+		}
 	}
 	enumerator->destroy(enumerator);
-	return found;
+	return this->type != KEY_ANY;
 }
 
 /**
