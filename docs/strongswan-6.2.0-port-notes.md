@@ -113,7 +113,7 @@ A new `apply_patch` helper runs `patch -p1 --forward`, and on a non-zero exit ch
 whether the patch is already fully applied (reverse dry-run succeeds, the `SKIP_FETCH=1`
 re-run case); otherwise it prints patch's output and exits 1 with a message.
 
-Evidence (real runs, scratch trees under `/private/tmp/claude-501/s/551200828228/scratchpad/sw62`):
+Evidence (real runs in scratch build trees):
 
 - first apply of `strongswan-6.0.5-pqc.patch` to pristine 6.0.5: 15 files patched, rc 0;
 - same patch again on that tree: `PQC already applied to this tree, skipping`, rc 0;
@@ -225,7 +225,7 @@ Not exercised at run time: SLH-DSA key types 27-29 (compiled only), composite ML
 ## Phase 3 (2026-12-18): real test, run-time coverage, composite, PPK, rekey
 
 `tests/strongswan-handshake.mjs` (+ `tests/strongswan-handshake-worker.cjs`, fixtures in `tests/fixtures/strongswan-composite/`)
-replaces the throwaway harness. 27 scenarios, all PASS in 85 s against the 6.2.0 build (logs: `backups/vpn-ssh-pqc-1218/strongswan62-logs/phase3/final/`):
+replaces the throwaway harness. 27 scenarios, all PASS in 85 s against the 6.2.0 build:
 PSK x {classical, hybrid, pure}; ML-DSA-65 x 3 KE; ML-DSA-44; ML-DSA-87; ML-DSA-44 vs 87 (hybrid); ML-KEM-512/1024 pure and hybrid;
 SLH-DSA-SHA2-128s/192s/256s (key types 27-29); RSA-3072 on both peers and RSA-3072 vs ML-DSA-65; composite MLDSA65-ECDSA-P256 (classical, hybrid);
 RFC 8784 PPK (classical, hybrid); IKE_SA + CHILD_SA rekey; four negative scenarios (wrong PSK, token key absent, PPK mismatch, PPK required but missing).
