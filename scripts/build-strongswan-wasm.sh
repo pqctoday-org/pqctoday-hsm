@@ -75,6 +75,32 @@ command -v autoreconf >/dev/null || { echo "[build] ERROR: autoreconf not in PAT
 
 echo "[build] emcc: $(emcc --version 2>&1 | head -1)"
 
+# apply_patch <patch-file> <label>
+#   Applies a patch to the current tree and FAILS THE BUILD if any hunk does
+#   not apply. Never swallow a failed hunk: it leaves the tree half-patched and
+#   the failure only surfaces later as a confusing compile error (or, worse, a
+#   silently wrong engine).
+#   Re-run safety (SKIP_FETCH=1 on an already patched tree): `patch --forward`
+#   exits non-zero when hunks are already applied, so on failure we check
+#   whether the patch is fully applied already (reverse dry-run succeeds) and
+#   only then skip it. Anything else is a hard error.
+apply_patch() {
+    local patch_file="$1" label="$2" out
+    if out=$(patch -p1 --forward --no-backup-if-mismatch < "$patch_file" 2>&1); then
+        echo "$out" | sed 's/^/[build]   /'
+        return 0
+    fi
+    if patch -p1 -R --dry-run --no-backup-if-mismatch < "$patch_file" >/dev/null 2>&1; then
+        echo "[build]   $label already applied to this tree, skipping"
+        return 0
+    fi
+    echo "$out" >&2
+    echo "[build] ERROR: $label ($patch_file) did not apply cleanly to $PWD." >&2
+    echo "[build]        Failed hunks are in *.rej files; the source tree is half-patched." >&2
+    echo "[build]        Fix the patch (or the upstream version pin) — do not continue." >&2
+    exit 1
+}
+
 # 1-2. Fetch + unpack (idempotent). Always rebuild from a pristine tree
 #      so patches apply cleanly — wipe any previous unpacked dir.
 if [[ "${SKIP_FETCH:-0}" != "1" ]]; then
@@ -95,7 +121,7 @@ cd "$SRC_DIR"
 
 # 3. Apply PQC core patch
 echo "[build] Applying $PQC_PATCH..."
-patch -p1 --forward --no-backup-if-mismatch < "$PQC_PATCH" || true
+apply_patch "$PQC_PATCH" "PQC core patch"
 
 # 4. Regenerate ASN.1 OID tables from patched oid.txt
 echo "[build] Regenerating ASN.1 OID tables (strongSwan uses oid.pl, not oid_maker.pl)..."
@@ -172,7 +198,7 @@ fi
 #    hooks). Applied AFTER the plugin overlay so its pkcs11_library.c hunks
 #    target the pqctoday version that's now in the tree.
 echo "[build] Applying $WASM_PATCH..."
-patch -p1 --forward --no-backup-if-mismatch < "$WASM_PATCH" || true
+apply_patch "$WASM_PATCH" "WASM patch"
 
 # 7. Copy WASM shim sources into the charon source dir. These are
 #    referenced by the Makefile.am hunk in the WASM patch; copying here

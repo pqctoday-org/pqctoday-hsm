@@ -105,3 +105,16 @@ and still *correct* against 6.2.0 (new `ml`, `compsigs` plugins add more `(void*
 The two `|| true` lines (build script lines 98 and 175) hide failed hunks: against 6.2.0 the
 old PQC patch would have "succeeded" while leaving 17 failed hunks and a duplicate
 `case` label, so task 2 turns both into hard failures.
+
+## Task 2 — failed hunks now fail the build
+
+`scripts/build-strongswan-wasm.sh` no longer ends its two `patch` calls with `|| true`.
+A new `apply_patch` helper runs `patch -p1 --forward`, and on a non-zero exit checks
+whether the patch is already fully applied (reverse dry-run succeeds, the `SKIP_FETCH=1`
+re-run case); otherwise it prints patch's output and exits 1 with a message.
+
+Evidence (real runs, scratch trees under `/private/tmp/claude-501/s/551200828228/scratchpad/sw62`):
+
+- first apply of `strongswan-6.0.5-pqc.patch` to pristine 6.0.5: 15 files patched, rc 0;
+- same patch again on that tree: `PQC already applied to this tree, skipping`, rc 0;
+- the same 6.0.5 patch on pristine 6.2.0: `1 out of 1 hunks failed` … `ERROR: PQC core patch … did not apply cleanly`, exit 1.
