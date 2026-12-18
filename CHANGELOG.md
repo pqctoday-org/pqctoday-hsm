@@ -19,6 +19,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   an OpenSSL that has them), and one OpenSSL-only test helper is skipped. The HSS/LMS signature cross-check keeps
   running against a separate OpenSSL 3.6.5 built only for that test; it is end of life, never linked into an engine
   and never shipped.
+  Known limit: the OpenSSL Studio ML-KEM encrypted-certificate key update (added in 0.33.0) relies on CMS
+  KEMRecipientInfo, which OpenSSL 3.5 does not have; on 3.5.10 that one path is rejected until the feature is
+  backported (see `wasm/openssl-studio/README.md`). The rest of Studio is unaffected.
 
 ## [0.33.0] — 2026-11-14
 
