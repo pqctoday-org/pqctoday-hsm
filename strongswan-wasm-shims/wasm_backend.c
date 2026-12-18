@@ -739,7 +739,7 @@ char *wasm_gen_composite(const char *type_name, const char *dn,
                     now + (time_t)(valid_days > 0 ? valid_days : 3650) * 86400,
                 BUILD_SERIAL, serial, BUILD_SIGNATURE_SCHEME, scheme,
                 BUILD_X509_FLAG, ca ? X509_CA : 0,
-                BUILD_PATHLEN, X509_NO_PATH_LEN_CONSTRAINT,
+                BUILD_PATHLEN, X509_NO_CONSTRAINT,
                 BUILD_END);
     if (!cert)
     {
