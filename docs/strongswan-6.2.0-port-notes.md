@@ -203,3 +203,20 @@ same compiler. Steps for a follow-up (not done in this branch): (1) put the dige
 library must be compiled by a rustc whose Emscripten ABI matches the linking emsdk — that is the one
 place where the move from 6.0.4 is not a drop-in; (4) record the version in each bundle's manifest.
 `scripts/build-strongswan-wasm.sh` already prints `emcc --version` at the start of every run.
+
+## Task 6 — build: NOT RUN
+
+`uptime` 1-minute load average at the time of the decision (2026-12-18, ~01:34–01:37 local):
+63.7, 71.6, 80.2 (three readings 45 s apart, rising), against the limit of 40. The build was
+therefore not started, nothing was compiled, `verify-strongswan-plugins.sh` was not run, and there is
+no charon banner string to report. Also missing in this fresh worktree (both gitignored build inputs):
+`deps/openssl-wasm/` (from `scripts/build-openssl-wasm.sh`) and the SoftHSMv3 static WASM archive
+(`build-wasm/src/lib/libsofthsmv3-static.a`, from `scripts/build-wasm.sh`); the build needs both, so a
+full run is: OpenSSL WASM → SoftHSMv3 WASM → this script, all inside the pinned emsdk image.
+
+**Not verified by compilation:** `oid.pl` on the patched `oid.txt`; the SLH-DSA core patch; the merged
+`pkcs11_*.c` files against the v3.2 `pkcs11.h` (e.g. whether `pkcs11_kem.c` and `strongswan-wasm-shims/pkcs11_wasm_rpc.c`
+still compile against upstream's `CK_FUNCTION_LIST`, which is a different struct definition than the old
+hand-extended one); the shims against 6.2.0 headers; whether the ten `sed`/`awk` workarounds are still
+sufficient (new `ml` and `compsigs` plugins add function-pointer casts); softhsmv3 behaviour with upstream's
+`CK_SIGN_ADDITIONAL_CONTEXT` ML-DSA parameter.
