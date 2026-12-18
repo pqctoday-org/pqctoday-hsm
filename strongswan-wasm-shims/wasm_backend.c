@@ -316,7 +316,7 @@ void wasm_setup_config(int unused)
             identification_t *ppk_ident = identification_create_from_string(
                                                         (char *)ppk_id_env);
             mem_cred_t *ppk_creds = mem_cred_create();
-            peer_data.ppk_id = ppk_ident->get_ref(ppk_ident);
+            peer_data.ppk_id = ppk_ident->clone(ppk_ident);
             ppk_creds->add_shared(ppk_creds,
                 shared_key_create(SHARED_PPK,
                     chunk_clone(chunk_create((u_char *)ppk_env, strlen(ppk_env)))),
