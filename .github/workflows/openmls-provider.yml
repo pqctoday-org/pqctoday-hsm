@@ -80,7 +80,10 @@ jobs:
           cmake -B build \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTS=OFF \
+            -DWITH_MCELIECE_RUST=OFF \
             -DOPENSSL_ROOT_DIR=/opt/openssl-3.5
+          # WITH_MCELIECE_RUST=OFF: the provider interop tests do not use Classic
+          # McEliece, and ON would make this job need cargo.
           cmake --build build -j$(nproc) --target softhsmv3
           # interop/src/lib.rs::resolve_module() looks for this exact path
           ls -la build/src/lib/libsofthsmv3.so

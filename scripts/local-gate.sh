@@ -399,8 +399,8 @@ if ! docker exec "$RUST_CONTAINER" test -f "$AG_CONTAINER_ROOT/$GATE_PROBE"; the
   exit 2
 fi
 rm -f "$ROOT/$GATE_PROBE"
-# The C++ engine and the differential harness build from three git submodules
-# (liboqs, hash-sigs, xmss-reference). A fresh worktree has none of them, and
+# The C++ engine and the differential harness build from two git submodules
+# (hash-sigs, xmss-reference; liboqs was the third until 2026-12-18). A fresh worktree has none of them, and
 # now that the gate tests the worktree it runs from (not the main tree), that
 # would fail the differential step 15 minutes in with "does not contain a
 # CMakeLists.txt". Fail now instead. remote-gate.sh initialises them itself.
@@ -1017,7 +1017,9 @@ if [[ $RUN_JAVAJCE == 1 ]]; then
   # the --cpp step's binaries are not interchangeable (JavaJCE/README.md).
   #
   # The build directory is kept between runs so an unchanged tree relinks
-  # rather than rebuilds. Only the files CMake needs are copied — the two
+  # rather than rebuilds. WITH_MCELIECE_RUST=OFF: the JavaJCE suites do not use
+  # Classic McEliece, and the sandbox container has no cargo (ON needs it and
+  # rust/, which is not copied). Only the files CMake needs are copied — the two
   # *.in templates are easy to forget and configure fails without them.
   JCE_ENGINE_SRC=/tmp/hsm-jce-engine
   say "  building the C++ engine inside $SANDBOX_CONTAINER (so the suite tests THIS commit's engine)"
@@ -1026,7 +1028,7 @@ if [[ $RUN_JAVAJCE == 1 ]]; then
           | docker exec -i "$SANDBOX_CONTAINER" tar xzf - -C "$JCE_ENGINE_SRC" 2>/dev/null \
      || ! dexec_sandbox "cd $JCE_ENGINE_SRC && \
             (test -f b/CMakeCache.txt || cmake -S . -B b -DCMAKE_BUILD_TYPE=Release \
-               -DWITH_RIPEMD160=ON -DOPENSSL_ROOT_DIR=/usr/local/ssl >/tmp/jce-engine-cmake.log 2>&1) && \
+               -DWITH_RIPEMD160=ON -DWITH_MCELIECE_RUST=OFF -DOPENSSL_ROOT_DIR=/usr/local/ssl >/tmp/jce-engine-cmake.log 2>&1) && \
             LD_LIBRARY_PATH=/usr/local/ssl/lib64 cmake --build b --target softhsmv3 -j\$(nproc) \
               >/tmp/jce-engine-build.log 2>&1"; then
     bad "JavaJCE provider suite — could not build the engine inside $SANDBOX_CONTAINER (see /tmp/jce-engine-cmake.log and /tmp/jce-engine-build.log inside it)"

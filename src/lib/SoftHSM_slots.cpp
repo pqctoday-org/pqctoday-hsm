@@ -673,11 +673,14 @@ void SoftHSM::prepareSupportedMechanisms(std::map<std::string, CK_MECHANISM_TYPE
 	t["CKM_ML_KEM"]			= CKM_ML_KEM;
 
 	// Classic McEliece (BSI TR-02102-1 §2.4.2) — vendor mechanisms, all 10
-	// parameter sets, liboqs-backed (implementation plan D-2). First time
-	// this engine advertises these two codepoints — the Rust engine has
-	// since softhsmrustv3 v0.7.0.
+	// parameter sets, backed by the Rust classic-mceliece-multi crate
+	// (rust/mceliece-capi). Advertised only when the engine was built with
+	// WITH_MCELIECE_RUST: a build without it (-DWITH_MCELIECE_RUST=OFF, and
+	// Emscripten per D-4) must not list mechanisms it cannot run.
+#ifdef WITH_MCELIECE_RUST
 	t["CKM_PQCTODAY_CLASSIC_MCELIECE_KEY_PAIR_GEN"] = CKM_PQCTODAY_CLASSIC_MCELIECE_KEY_PAIR_GEN;
 	t["CKM_PQCTODAY_CLASSIC_MCELIECE_ENCAPSULATE"]  = CKM_PQCTODAY_CLASSIC_MCELIECE_ENCAPSULATE;
+#endif
 
 	// LMS / HSS stateful hash-based signatures (G10)
 	// CKM_HSS / CKM_HSS_KEY_PAIR_GEN are standard PKCS#11 v3.2 §6.65

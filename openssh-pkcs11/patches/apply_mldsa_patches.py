@@ -946,7 +946,330 @@ replace_once(
     "\t\t\tif (have_agent || key != NULL)\n\t\t\t\tsensitive_data.have_ssh2_key = 1;\n\t\t\tbreak;"
 )
 
-print("All patches applied successfully (ML-DSA-44/65/87 + 8 SLH-DSA parameter sets).")
+# ══════════════════════════════════════════════════════════════════════════════
+# Composite ssh-mldsa44-ed25519 on the token (added 2026-12-18, OpenSSH 10.6p2).
+#
+# Stock OpenSSH 10.6 implements ssh-mldsa44-ed25519
+# (draft-ietf-sshm-composite-sigs; ssh-mldsa-eddsa.c) in SOFTWARE only: the
+# private key is two 32-byte seeds held in process memory, and ssh-pkcs11.c has
+# no code for it. These steps add a PKCS#11 path so both component signatures
+# are produced by the token's C_Sign.
+#
+# PKCS#11 v3.2 has no composite key type, so the pairing below is THIS
+# CONNECTOR'S OWN CONVENTION, not a standard: a composite key is an ML-DSA-44
+# key pair with CKA_ID = X plus an Ed25519 key pair with CKA_ID = X ||
+# ".ed25519" on the same token. The public key and the signature bytes are
+# exactly the stock wire format (mldsa44_pk || ed25519_pk; mldsa44_sig ||
+# ed25519_sig), so stock OpenSSH 10.6 verifies them unchanged.
+#
+# Signature construction (identical to ssh-mldsa-eddsa.c
+# crypto_sign_mldsa44_ed25519_sign, SSH-level context empty):
+#   M' = "CompositeAlgorithmSignatures2025" || "COMPSIG-MLDSA44-Ed25519-SHA512"
+#        || 0x00 || SHA-512(message)
+#   sig = ML-DSA-44.Sign(M', ctx = "COMPSIG-MLDSA44-Ed25519-SHA512")
+#         || Ed25519.Sign(M')
+# M' is public data and is built in software; the two private-key operations
+# are C_Sign(CKM_ML_DSA with CK_SIGN_ADDITIONAL_CONTEXT) and C_Sign(CKM_EDDSA).
+# ══════════════════════════════════════════════════════════════════════════════
+
+COMPOSITE_COMPOSE = r"""
+#ifdef USE_MLDSA
+/*
+ * ssh-mldsa44-ed25519 backed by two token keys (connector convention, see
+ * patches/apply_mldsa_patches.py): ML-DSA-44 with CKA_ID = X and Ed25519 with
+ * CKA_ID = X || P11_COMPOSITE_ED25519_ID_SUFFIX.
+ */
+#define P11_COMPOSITE_ED25519_ID_SUFFIX	".ed25519"
+#define P11_COMPSIG_PREFIX	"CompositeAlgorithmSignatures2025"
+#define P11_COMPSIG_LABEL	"COMPSIG-MLDSA44-Ed25519-SHA512"
+#define P11_COMPSIG_SSH_NAME	"ssh-mldsa44-ed25519"
+
+/* PKCS#11 v3.2 CK_SIGN_ADDITIONAL_CONTEXT (OpenSSH's bundled pkcs11.h
+ * predates v3.2). Layout from SoftHSMv3 src/lib/pkcs11/pkcs11t.h. */
+struct p11_sign_additional_context {
+	unsigned long	 hedgeVariant;	/* CKH_HEDGE_PREFERRED = 0 */
+	unsigned char	*pContext;
+	unsigned long	 ulContextLen;
+};
+
+/*
+ * After the per-object enumeration, add one KEY_MLDSA44_ED25519 key for every
+ * (ML-DSA-44, Ed25519) pair that follows the CKA_ID convention. Works only
+ * from keys already fetched; makes no token calls.
+ */
+static void
+pkcs11_compose_mldsa44_ed25519(struct pkcs11_provider *p, CK_ULONG slotidx,
+    struct sshkey ***keysp, char ***labelsp, int *nkeys)
+{
+	const size_t suffix_len = sizeof(P11_COMPOSITE_ED25519_ID_SUFFIX) - 1;
+	int i, j, n = *nkeys;
+
+	for (i = 0; i < n; i++) {
+		struct sshkey *mk = (*keysp)[i], *ek = NULL, *ck = NULL;
+		struct pkcs11_key *mk11, *ek11;
+		CK_ATTRIBUTE idattr;
+		size_t pklen = MLDSA44_PUBLICKEYBYTES;
+
+		if (mk == NULL || mk->type != KEY_MLDSA_44 || mk->pkey == NULL)
+			continue;
+		if ((mk11 = pkcs11_lookup_key(mk)) == NULL ||
+		    mk11->provider != p || mk11->slotidx != slotidx)
+			continue;
+		for (j = 0; j < n; j++) {
+			ek = (*keysp)[j];
+			if (ek == NULL || ek->type != KEY_ED25519 ||
+			    ek->ed25519_pk == NULL)
+				continue;
+			if ((ek11 = pkcs11_lookup_key(ek)) == NULL ||
+			    ek11->provider != p || ek11->slotidx != slotidx)
+				continue;
+			if (ek11->keyid_len == mk11->keyid_len + suffix_len &&
+			    memcmp(ek11->keyid, mk11->keyid,
+			    mk11->keyid_len) == 0 &&
+			    memcmp(ek11->keyid + mk11->keyid_len,
+			    P11_COMPOSITE_ED25519_ID_SUFFIX, suffix_len) == 0)
+				break;
+		}
+		if (j == n)
+			continue;
+		if ((ck = sshkey_new(KEY_UNSPEC)) == NULL)
+			fatal_f("sshkey_new failed");
+		ck->type = KEY_MLDSA44_ED25519;
+		ck->flags |= SSHKEY_FLAG_EXT;
+		ck->mldsa_ed25519_pk = xcalloc(1, MLDSA44_ED25519_PK_SZ);
+		if (EVP_PKEY_get_raw_public_key(mk->pkey, ck->mldsa_ed25519_pk,
+		    &pklen) != 1 || pklen != MLDSA44_PUBLICKEYBYTES) {
+			error_f("could not read raw ML-DSA-44 public key");
+			sshkey_free(ck);
+			continue;
+		}
+		memcpy(ck->mldsa_ed25519_pk + MLDSA44_PUBLICKEYBYTES,
+		    ek->ed25519_pk, crypto_sign_ed25519_PUBLICKEYBYTES);
+		memset(&idattr, 0, sizeof(idattr));
+		idattr.type = CKA_ID;
+		idattr.pValue = mk11->keyid;
+		idattr.ulValueLen = mk11->keyid_len;
+		if (pkcs11_record_key(p, slotidx, &idattr, ck) != 0) {
+			sshkey_free(ck);
+			continue;
+		}
+		*keysp = xrecallocarray(*keysp, *nkeys, *nkeys + 1,
+		    sizeof(struct sshkey *));
+		(*keysp)[*nkeys] = ck;
+		if (labelsp != NULL) {
+			*labelsp = xrecallocarray(*labelsp, *nkeys,
+			    *nkeys + 1, sizeof(char *));
+			(*labelsp)[*nkeys] = xstrdup(P11_COMPSIG_SSH_NAME);
+		}
+		*nkeys = *nkeys + 1;
+		debug_f("composed %s from token keys", P11_COMPSIG_SSH_NAME);
+	}
+}
+#endif /* USE_MLDSA */
+
+"""
+
+COMPOSITE_SIGN = r"""
+#ifdef USE_MLDSA
+/* One component signature: find the private key by CKA_ID, C_SignInit with
+ * the given mechanism, C_Sign, and require the exact expected length. */
+static int
+pkcs11_composite_sign_part(struct pkcs11_key *k11, u_char *id, size_t idlen,
+    CK_MECHANISM *mech, const u_char *msg, size_t msglen,
+    u_char *sig, size_t want)
+{
+	struct pkcs11_slotinfo	*si = &k11->provider->slotinfo[k11->slotidx];
+	CK_FUNCTION_LIST	*f = k11->provider->function_list;
+	CK_OBJECT_CLASS		 cls = CKO_PRIVATE_KEY;
+	CK_ATTRIBUTE		 filter[2];
+	CK_OBJECT_HANDLE	 obj;
+	CK_ULONG		 slen = (CK_ULONG)want;
+	CK_RV			 rv;
+
+	memset(&filter, 0, sizeof(filter));
+	filter[0].type = CKA_CLASS;
+	filter[0].pValue = &cls;
+	filter[0].ulValueLen = sizeof(cls);
+	filter[1].type = CKA_ID;
+	filter[1].pValue = id;
+	filter[1].ulValueLen = idlen;
+	if (pkcs11_find(k11->provider, k11->slotidx, filter, 2, &obj) < 0) {
+		error_f("cannot find component private key");
+		return -1;
+	}
+	if ((rv = f->C_SignInit(si->session, mech, obj)) != CKR_OK) {
+		error_f("C_SignInit (mech 0x%lx) failed: %lu",
+		    (u_long)mech->mechanism, rv);
+		return -1;
+	}
+	if ((rv = f->C_Sign(si->session, (CK_BYTE *)msg, (CK_ULONG)msglen,
+	    sig, &slen)) != CKR_OK) {
+		error_f("C_Sign (mech 0x%lx) failed: %lu",
+		    (u_long)mech->mechanism, rv);
+		return -1;
+	}
+	if (slen != want) {
+		error_f("bad signature length %lu (expected %zu)",
+		    (u_long)slen, want);
+		return -1;
+	}
+	return 0;
+}
+
+/*
+ * pkcs11_sign_mldsa44_ed25519 -- draft-ietf-sshm-composite-sigs, both
+ * component signatures produced by the token (see the convention note above
+ * pkcs11_compose_mldsa44_ed25519).
+ */
+static int
+pkcs11_sign_mldsa44_ed25519(struct sshkey *key,
+    u_char **sigp, size_t *lenp,
+    const u_char *data, size_t datalen,
+    const char *alg, const char *sk_provider,
+    const char *sk_pin, u_int compat)
+{
+	struct pkcs11_key	*k11;
+	struct pkcs11_slotinfo	*si;
+	struct p11_sign_additional_context ctx;
+	CK_MECHANISM		 mech;
+	u_char			 hash[64], sig[MLDSA44_ED25519_SIG_SZ];
+	u_char			*edid = NULL;
+	size_t			 edid_len = 0;
+	struct sshbuf		*mp = NULL, *b = NULL;
+	const size_t suffix_len = sizeof(P11_COMPOSITE_ED25519_ID_SUFFIX) - 1;
+	int			 r, ret = SSH_ERR_INTERNAL_ERROR;
+
+	(void)alg; (void)sk_provider; (void)sk_pin; (void)compat;
+	if (sigp != NULL) *sigp = NULL;
+	if (lenp != NULL) *lenp = 0;
+	if ((k11 = pkcs11_lookup_key(key)) == NULL) {
+		error_f("no key found");
+		return SSH_ERR_KEY_NOT_FOUND;
+	}
+	if (!k11->provider || !k11->provider->valid) {
+		error_f("no valid pkcs11 provider");
+		return SSH_ERR_AGENT_FAILURE;
+	}
+	si = &k11->provider->slotinfo[k11->slotidx];
+	if ((si->token.flags & CKF_LOGIN_REQUIRED) && !si->logged_in &&
+	    pkcs11_login(k11, CKU_USER) < 0) {
+		error_f("login failed");
+		return SSH_ERR_AGENT_FAILURE;
+	}
+
+	/* M' = prefix || label || len(ctx)=0 || SHA-512(data) */
+	if ((r = ssh_digest_memory(SSH_DIGEST_SHA512, data, datalen,
+	    hash, sizeof(hash))) != 0)
+		return r;
+	if ((mp = sshbuf_new()) == NULL)
+		fatal_f("sshbuf_new failed");
+	if ((r = sshbuf_put(mp, P11_COMPSIG_PREFIX,
+	    sizeof(P11_COMPSIG_PREFIX) - 1)) != 0 ||
+	    (r = sshbuf_put(mp, P11_COMPSIG_LABEL,
+	    sizeof(P11_COMPSIG_LABEL) - 1)) != 0 ||
+	    (r = sshbuf_put_u8(mp, 0)) != 0 ||
+	    (r = sshbuf_put(mp, hash, sizeof(hash))) != 0)
+		fatal_fr(r, "assemble M'");
+
+	/* ML-DSA-44 over M' with ctx = label (C_Sign on the token) */
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.hedgeVariant = 0;	/* CKH_HEDGE_PREFERRED */
+	ctx.pContext = (unsigned char *)P11_COMPSIG_LABEL;
+	ctx.ulContextLen = sizeof(P11_COMPSIG_LABEL) - 1;
+	memset(&mech, 0, sizeof(mech));
+	mech.mechanism = CKM_ML_DSA;
+	mech.pParameter = &ctx;
+	mech.ulParameterLen = sizeof(ctx);
+	if (pkcs11_composite_sign_part(k11, k11->keyid, k11->keyid_len, &mech,
+	    sshbuf_ptr(mp), sshbuf_len(mp), sig, MLDSA44_SIGBYTES) != 0) {
+		ret = SSH_ERR_AGENT_FAILURE;
+		goto done;
+	}
+
+	/* Ed25519 over M' (C_Sign on the token) */
+	edid_len = k11->keyid_len + suffix_len;
+	edid = xmalloc(edid_len);
+	memcpy(edid, k11->keyid, k11->keyid_len);
+	memcpy(edid + k11->keyid_len, P11_COMPOSITE_ED25519_ID_SUFFIX,
+	    suffix_len);
+	memset(&mech, 0, sizeof(mech));
+	mech.mechanism = CKM_EDDSA;
+	if (pkcs11_composite_sign_part(k11, edid, edid_len, &mech,
+	    sshbuf_ptr(mp), sshbuf_len(mp), sig + MLDSA44_SIGBYTES,
+	    crypto_sign_ed25519_BYTES) != 0) {
+		ret = SSH_ERR_AGENT_FAILURE;
+		goto done;
+	}
+
+	if ((b = sshbuf_new()) == NULL)
+		fatal_f("sshbuf_new failed");
+	if (sshbuf_put_cstring(b, P11_COMPSIG_SSH_NAME) != 0 ||
+	    sshbuf_put_string(b, sig, sizeof(sig)) != 0)
+		fatal_f("sshbuf_put failed");
+	if (sigp != NULL) {
+		*sigp = xmalloc(sshbuf_len(b));
+		memcpy(*sigp, sshbuf_ptr(b), sshbuf_len(b));
+	}
+	if (lenp != NULL)
+		*lenp = sshbuf_len(b);
+	ret = 0;
+done:
+	sshbuf_free(mp);
+	sshbuf_free(b);
+	free(edid);
+	explicit_bzero(sig, sizeof(sig));
+	return ret;
+}
+#endif /* USE_MLDSA */
+
+"""
+
+# C1: insert the composition helper before pkcs11_fetch_keys() (same anchor as
+# 5b/S5b -- still present after both).
+replace_once(
+    "ssh-pkcs11.c",
+    r"\n#\s*ifdef WITH_OPENSSL /\* libcrypto needed for certificate parsing \*/",
+    "\n" + COMPOSITE_COMPOSE + "# ifdef WITH_OPENSSL /* libcrypto needed for certificate parsing */"
+)
+
+# C2: call it at the end of pkcs11_fetch_keys(), after C_FindObjectsFinal (the
+# trailing "#ifdef WITH_PKCS11_KEYGEN" pins this to pkcs11_fetch_keys, not
+# pkcs11_fetch_certs, which ends the same way).
+replace_once(
+    "ssh-pkcs11.c",
+    r'\t\terror\("C_FindObjectsFinal failed: %lu", rv\);\n\t\tret = -1;\n\t\}\n\n\treturn \(ret\);\n\}\n\n#ifdef WITH_PKCS11_KEYGEN',
+    '\t\terror("C_FindObjectsFinal failed: %lu", rv);\n\t\tret = -1;\n\t}\n'
+    '#ifdef USE_MLDSA\n'
+    '\t/* connector convention: pair ML-DSA-44 + Ed25519 token keys */\n'
+    '\tif (ret == 0)\n'
+    '\t\tpkcs11_compose_mldsa44_ed25519(p, slotidx, keysp, labelsp, nkeys);\n'
+    '#endif\n'
+    '\n\treturn (ret);\n}\n\n#ifdef WITH_PKCS11_KEYGEN'
+)
+
+# C3: insert pkcs11_sign_mldsa44_ed25519 before pkcs11_sign() (same anchor as
+# 5d/S5d).
+replace_once(
+    "ssh-pkcs11.c",
+    r"\nint\npkcs11_sign\(struct sshkey \*key,",
+    "\n" + COMPOSITE_SIGN + "int\npkcs11_sign(struct sshkey *key,"
+)
+
+# C4: dispatch KEY_MLDSA44_ED25519 in pkcs11_sign().
+replace_once(
+    "ssh-pkcs11.c",
+    r"\t\treturn pkcs11_sign_slhdsa\(key, sigp, lenp, data, datalen,\n\t\t    alg, sk_provider, sk_pin, compat\);\n\tdefault:",
+    "\t\treturn pkcs11_sign_slhdsa(key, sigp, lenp, data, datalen,\n"
+    "\t\t    alg, sk_provider, sk_pin, compat);\n"
+    "#ifdef USE_MLDSA\n"
+    "\t/* draft-ietf-sshm-composite-sigs, token-backed (connector convention) */\n"
+    "\tcase KEY_MLDSA44_ED25519:\n"
+    "\t\treturn pkcs11_sign_mldsa44_ed25519(key, sigp, lenp, data, datalen,\n"
+    "\t\t    alg, sk_provider, sk_pin, compat);\n"
+    "#endif\n\tdefault:"
+)
+
+print("All patches applied successfully (ML-DSA-44/65/87 + 8 SLH-DSA parameter sets + token-backed ssh-mldsa44-ed25519).")
 print("Next: ensure ssh-mldsa.c AND ssh-slhdsa.c are in the source tree "
       "(Makefile.in now references both objects), then "
       "autoreconf -i && ./configure ... && make")

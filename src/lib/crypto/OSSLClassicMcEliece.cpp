@@ -27,9 +27,10 @@
 /*****************************************************************************
  OSSLClassicMcEliece.cpp
 
- Classic McEliece (BSI TR-02102-1 §2.4.2) KEM implementation, backed by
- liboqs's C API (OQS_KEM_new/keypair/encaps/decaps/free) directly — see
- OSSLClassicMcEliece.h for why (D-2: no OpenSSL-EVP route exists).
+ Classic McEliece (BSI TR-02102-1 §2.4.2) KEM implementation, backed by the
+ pure-Rust classic-mceliece-multi crate through a four-function C ABI
+ (rust/mceliece-capi, pqc_mceliece.h) — see OSSLClassicMcEliece.h for why (no
+ OpenSSL-EVP route exists). Replaced liboqs on 2026-12-18.
  *****************************************************************************/
 
 #include "config.h"
@@ -43,13 +44,10 @@
 #include "../vendor_mechanisms.h"
 // ─── Sign / Verify / Encrypt / Decrypt / deriveKey (not applicable) ─────────
 // Classic McEliece is a KEM; none of these operations are meaningful for it.
-// Unconditional (not guarded by WITH_LIBOQS): these bodies never call liboqs —
-// they were previously swept inside the WITH_LIBOQS block below by accident,
-// which meant a build without liboqs (the Emscripten wasm target, D-4) failed
-// to link OSSLClassicMcEliece at all, even though the class is unconditionally
-// instantiated by OSSLCryptoFactory::getAsymmetricAlgorithm. Moved out here so
-// they compile in every configuration, matching the intent already documented
-// below for encapsulate/decapsulate/generateKeyPair's #else stubs.
+// Unconditional (not guarded by WITH_MCELIECE_RUST): these bodies never call the
+// Rust code, so a build without it (Emscripten, D-4, or -DWITH_MCELIECE_RUST=OFF)
+// still links OSSLClassicMcEliece, which OSSLCryptoFactory instantiates
+// unconditionally.
 bool OSSLClassicMcEliece::sign(PrivateKey* /*pk*/, const ByteString& /*data*/,
                      ByteString& /*sig*/, const AsymMech::Type /*mech*/,
                      const void* /*param*/, const size_t /*paramLen*/)
@@ -125,60 +123,52 @@ bool OSSLClassicMcEliece::deriveKey(SymmetricKey** /*ppKey*/, PublicKey* /*pub*/
 }
 
 
-#ifdef WITH_LIBOQS
-#include <oqs/oqs.h>
+#ifdef WITH_MCELIECE_RUST
+#include <openssl/rand.h>
+#include <openssl/crypto.h>
+#include "pqc_mceliece.h"
 #endif
 
-// ─── liboqs name mapping ────────────────────────────────────────────────────
+// ─── parameter-set mapping ──────────────────────────────────────────────────
 
-#ifdef WITH_LIBOQS
-/*static*/ const char* OSSLClassicMcEliece::paramSetToOqsName(CK_ULONG ps)
+// Map a CKP_CLASSIC_MCELIECE_* value to the id the Rust C ABI
+// (rust/mceliece-capi/include/pqc_mceliece.h) uses, or -1.
+/*static*/ int OSSLClassicMcEliece::paramSetToCapiId(CK_ULONG ps)
 {
 	switch (ps)
 	{
-		case CKP_CLASSIC_MCELIECE_348864:   return OQS_KEM_alg_classic_mceliece_348864;
-		case CKP_CLASSIC_MCELIECE_348864F:  return OQS_KEM_alg_classic_mceliece_348864f;
-		case CKP_CLASSIC_MCELIECE_460896:   return OQS_KEM_alg_classic_mceliece_460896;
-		case CKP_CLASSIC_MCELIECE_460896F:  return OQS_KEM_alg_classic_mceliece_460896f;
-		case CKP_CLASSIC_MCELIECE_6688128:  return OQS_KEM_alg_classic_mceliece_6688128;
-		case CKP_CLASSIC_MCELIECE_6688128F: return OQS_KEM_alg_classic_mceliece_6688128f;
-		case CKP_CLASSIC_MCELIECE_6960119:  return OQS_KEM_alg_classic_mceliece_6960119;
-		case CKP_CLASSIC_MCELIECE_6960119F: return OQS_KEM_alg_classic_mceliece_6960119f;
-		case CKP_CLASSIC_MCELIECE_8192128:  return OQS_KEM_alg_classic_mceliece_8192128;
-		case CKP_CLASSIC_MCELIECE_8192128F: return OQS_KEM_alg_classic_mceliece_8192128f;
-		default:                            return NULL;
+		case CKP_CLASSIC_MCELIECE_348864:   return 0;
+		case CKP_CLASSIC_MCELIECE_348864F:  return 1;
+		case CKP_CLASSIC_MCELIECE_460896:   return 2;
+		case CKP_CLASSIC_MCELIECE_460896F:  return 3;
+		case CKP_CLASSIC_MCELIECE_6688128:  return 4;
+		case CKP_CLASSIC_MCELIECE_6688128F: return 5;
+		case CKP_CLASSIC_MCELIECE_6960119:  return 6;
+		case CKP_CLASSIC_MCELIECE_6960119F: return 7;
+		case CKP_CLASSIC_MCELIECE_8192128:  return 8;
+		case CKP_CLASSIC_MCELIECE_8192128F: return 9;
+		default:                            return -1;
 	}
 }
-#else
-/*static*/ const char* OSSLClassicMcEliece::paramSetToOqsName(CK_ULONG /*ps*/)
-{
-	// Built without WITH_LIBOQS (e.g. the Emscripten wasm build, D-4) — no
-	// liboqs algorithm names exist to map to.
-	return NULL;
-}
-#endif
 
-#ifdef WITH_LIBOQS
+#ifdef WITH_MCELIECE_RUST
 namespace {
 
-// Thin RAII wrapper around liboqs's OQS_KEM* — the whole point of D-2's
-// "one thin RAII wrapper selected by set name" design: this is the only
-// place in the C++ engine that touches liboqs's C lifetime API directly.
-class ScopedOqsKem
+// Randomness for the Rust implementation: the same OpenSSL DRBG (RAND_bytes)
+// every other C++ engine KEM draws from (the ML-KEM EVP paths use it
+// internally, and OSSLRNG::generateRandom calls it directly, including its
+// ACVP override). Returns 0 on success, as pqc_mceliece_rng_fn requires.
+int drbgFill(void* /*ctx*/, uint8_t* buf, size_t len)
 {
-public:
-	explicit ScopedOqsKem(const char* algName) : kem(OQS_KEM_new(algName)) { }
-	~ScopedOqsKem() { if (kem != NULL) OQS_KEM_free(kem); }
-	OQS_KEM* get() const { return kem; }
-	bool valid() const { return kem != NULL; }
-
-	// Non-copyable
-	ScopedOqsKem(const ScopedOqsKem&) = delete;
-	ScopedOqsKem& operator=(const ScopedOqsKem&) = delete;
-
-private:
-	OQS_KEM* kem;
-};
+	while (len > 0)
+	{
+		const int chunk = len > 0x40000000 ? 0x40000000 : (int)len;
+		if (RAND_bytes(buf, chunk) != 1) return 1;
+		buf += chunk;
+		len -= (size_t)chunk;
+	}
+	return 0;
+}
 
 } // anonymous namespace
 
@@ -195,35 +185,34 @@ bool OSSLClassicMcEliece::encapsulate(PublicKey* publicKey,
 	}
 
 	ClassicMcEliecePublicKey* pk = (ClassicMcEliecePublicKey*)publicKey;
-	const char* algName = paramSetToOqsName(pk->getParameterSet());
-	if (algName == NULL)
+	const int set = paramSetToCapiId(pk->getParameterSet());
+	pqc_mceliece_sizes_t sz;
+	if (set < 0 || pqc_mceliece_sizes(set, &sz) != PQC_MCELIECE_OK)
 	{
 		ERROR_MSG("Unknown Classic McEliece parameter set %lu", pk->getParameterSet());
 		return false;
 	}
 
-	ScopedOqsKem kem(algName);
-	if (!kem.valid())
-	{
-		ERROR_MSG("liboqs OQS_KEM_new(%s) failed — algorithm disabled at build time?", algName);
-		return false;
-	}
-
 	const ByteString& pkBytes = pk->getValue();
-	if (pkBytes.size() != kem.get()->length_public_key)
+	if (pkBytes.size() != sz.public_key)
 	{
 		ERROR_MSG("Classic McEliece public key length mismatch: have %lu, expected %zu",
-		          (unsigned long)pkBytes.size(), kem.get()->length_public_key);
+		          (unsigned long)pkBytes.size(), sz.public_key);
 		return false;
 	}
 
-	ciphertext.resize(kem.get()->length_ciphertext);
-	sharedSecret.resize(kem.get()->length_shared_secret);
+	ciphertext.resize(sz.ciphertext);
+	sharedSecret.resize(sz.shared_secret);
 
-	OQS_STATUS rv = OQS_KEM_encaps(kem.get(), &ciphertext[0], &sharedSecret[0], pkBytes.const_byte_str());
-	if (rv != OQS_SUCCESS)
+	int rv = pqc_mceliece_encaps(set, &ciphertext[0], ciphertext.size(),
+	                             &sharedSecret[0], sharedSecret.size(),
+	                             pkBytes.const_byte_str(), pkBytes.size(),
+	                             drbgFill, NULL);
+	if (rv != PQC_MCELIECE_OK)
 	{
-		ERROR_MSG("OQS_KEM_encaps failed for %s", algName);
+		ERROR_MSG("pqc_mceliece_encaps failed for parameter set %d (code %d)", set, rv);
+		ciphertext.wipe();
+		sharedSecret.wipe();
 		return false;
 	}
 
@@ -241,48 +230,41 @@ bool OSSLClassicMcEliece::decapsulate(PrivateKey* privateKey,
 	}
 
 	ClassicMcEliecePrivateKey* sk = (ClassicMcEliecePrivateKey*)privateKey;
-	const char* algName = paramSetToOqsName(sk->getParameterSet());
-	if (algName == NULL)
+	const int set = paramSetToCapiId(sk->getParameterSet());
+	pqc_mceliece_sizes_t sz;
+	if (set < 0 || pqc_mceliece_sizes(set, &sz) != PQC_MCELIECE_OK)
 	{
 		ERROR_MSG("Unknown Classic McEliece parameter set %lu", sk->getParameterSet());
 		return false;
 	}
 
-	ScopedOqsKem kem(algName);
-	if (!kem.valid())
-	{
-		ERROR_MSG("liboqs OQS_KEM_new(%s) failed — algorithm disabled at build time?", algName);
-		return false;
-	}
-
 	const ByteString& skBytes = sk->getValue();
-	if (skBytes.size() != kem.get()->length_secret_key)
+	if (skBytes.size() != sz.secret_key)
 	{
 		ERROR_MSG("Classic McEliece secret key length mismatch: have %lu, expected %zu",
-		          (unsigned long)skBytes.size(), kem.get()->length_secret_key);
+		          (unsigned long)skBytes.size(), sz.secret_key);
 		return false;
 	}
-	if (ciphertext.size() != kem.get()->length_ciphertext)
+	if (ciphertext.size() != sz.ciphertext)
 	{
 		ERROR_MSG("Classic McEliece ciphertext length mismatch: have %lu, expected %zu",
-		          (unsigned long)ciphertext.size(), kem.get()->length_ciphertext);
+		          (unsigned long)ciphertext.size(), sz.ciphertext);
 		return false;
 	}
 
-	sharedSecret.resize(kem.get()->length_shared_secret);
+	sharedSecret.resize(sz.shared_secret);
 
-	// FIPS-203-style implicit rejection is Classic McEliece's own design
-	// too (the OQS reference always returns OQS_SUCCESS and a
-	// well-formed-looking but wrong shared secret for a bit-flipped
-	// ciphertext, rather than an error — verified directly, P0-5) — a
-	// non-success return here is a genuine liboqs-level failure (e.g. a
-	// malformed length passed through despite the checks above), not a
-	// tampered-ciphertext signal, so it is reported as an error rather
-	// than silently producing a secret.
-	OQS_STATUS rv = OQS_KEM_decaps(kem.get(), &sharedSecret[0], ciphertext.const_byte_str(), skBytes.const_byte_str());
-	if (rv != OQS_SUCCESS)
+	// Implicit rejection is Classic McEliece's own design: a bit-flipped but
+	// well-sized ciphertext returns success with a wrong-looking secret, not an
+	// error. A non-success return here is a genuine failure (bad lengths that
+	// slipped the checks above, or an internal error) and never yields a secret.
+	int rv = pqc_mceliece_decaps(set, &sharedSecret[0], sharedSecret.size(),
+	                             ciphertext.const_byte_str(), ciphertext.size(),
+	                             skBytes.const_byte_str(), skBytes.size());
+	if (rv != PQC_MCELIECE_OK)
 	{
-		ERROR_MSG("OQS_KEM_decaps failed for %s", algName);
+		ERROR_MSG("pqc_mceliece_decaps failed for parameter set %d (code %d)", set, rv);
+		sharedSecret.wipe();
 		return false;
 	}
 
@@ -304,32 +286,25 @@ bool OSSLClassicMcEliece::generateKeyPair(AsymmetricKeyPair** ppKeyPair,
 
 	ClassicMcElieceParameters* params = (ClassicMcElieceParameters*)parameters;
 	CK_ULONG ps = params->getParameterSet();
-	const char* algName = paramSetToOqsName(ps);
-	if (algName == NULL)
+	const int set = paramSetToCapiId(ps);
+	pqc_mceliece_sizes_t sz;
+	if (set < 0 || pqc_mceliece_sizes(set, &sz) != PQC_MCELIECE_OK)
 	{
 		ERROR_MSG("Unknown Classic McEliece parameter set %lu", ps);
 		return false;
 	}
 
-	ScopedOqsKem kem(algName);
-	if (!kem.valid())
-	{
-		ERROR_MSG("liboqs OQS_KEM_new(%s) failed — algorithm disabled at build time?", algName);
-		return false;
-	}
-
 	ByteString pkBytes, skBytes;
-	pkBytes.resize(kem.get()->length_public_key);
-	skBytes.resize(kem.get()->length_secret_key);
+	pkBytes.resize(sz.public_key);
+	skBytes.resize(sz.secret_key);
 
-	// liboqs's own CI shows leak-test failures for 460896/460896f/6960119/
-	// 6960119f under clang -O2/-O3 (implementation plan §1.1) — tracked as
-	// a Phase 2 exit criterion (ASan/LSan run, §5.4), not fixed here; the
-	// keypair generation call itself is otherwise identical for all 10 sets.
-	OQS_STATUS rv = OQS_KEM_keypair(kem.get(), &pkBytes[0], &skBytes[0]);
-	if (rv != OQS_SUCCESS)
+	int rv = pqc_mceliece_keypair(set, &pkBytes[0], pkBytes.size(),
+	                              &skBytes[0], skBytes.size(), drbgFill, NULL);
+	if (rv != PQC_MCELIECE_OK)
 	{
-		ERROR_MSG("OQS_KEM_keypair failed for %s", algName);
+		ERROR_MSG("pqc_mceliece_keypair failed for parameter set %d (code %d)", set, rv);
+		pkBytes.wipe();
+		skBytes.wipe();
 		return false;
 	}
 
@@ -338,27 +313,26 @@ bool OSSLClassicMcEliece::generateKeyPair(AsymmetricKeyPair** ppKeyPair,
 	((ClassicMcEliecePublicKey*)kp->getPublicKey())->setValue(pkBytes);
 	((ClassicMcEliecePrivateKey*)kp->getPrivateKey())->setParameterSet(ps);
 	((ClassicMcEliecePrivateKey*)kp->getPrivateKey())->setValue(skBytes);
+	skBytes.wipe();
 
 	*ppKeyPair = kp;
 	return true;
 }
 
-#else // !WITH_LIBOQS
+#else // !WITH_MCELIECE_RUST
 
-// Built without WITH_LIBOQS (the Emscripten wasm build, D-4) — the C++ wasm
-// engine keeps not advertising Classic McEliece at all (SoftHSM_slots.cpp
-// never lists these mechanisms there), so these three bodies are never
-// actually reached in that build; they exist so the class remains
-// well-formed (AsymAlgo::CLASSICMCELIECE is still a valid enum value, and
-// OSSLCryptoFactory::getAsymmetricAlgorithm still unconditionally
-// instantiates OSSLClassicMcEliece for it) rather than requiring the
-// factory dispatch itself to be conditionally compiled.
+// Built without WITH_MCELIECE_RUST (-DWITH_MCELIECE_RUST=OFF, and always under
+// Emscripten, D-4): the engine does not advertise Classic McEliece
+// (SoftHSM_slots.cpp leaves the two mechanisms out of its table), so these
+// three bodies are never reached through PKCS#11; they exist so the class stays
+// well-formed (AsymAlgo::CLASSICMCELIECE is still a valid enum value and
+// OSSLCryptoFactory::getAsymmetricAlgorithm still instantiates the class).
 
 bool OSSLClassicMcEliece::encapsulate(PublicKey* /*publicKey*/,
                                        ByteString& /*ciphertext*/,
                                        ByteString& /*sharedSecret*/)
 {
-	ERROR_MSG("Classic McEliece unavailable: built without WITH_LIBOQS");
+	ERROR_MSG("Classic McEliece unavailable: built without WITH_MCELIECE_RUST");
 	return false;
 }
 
@@ -366,20 +340,20 @@ bool OSSLClassicMcEliece::decapsulate(PrivateKey* /*privateKey*/,
                                        const ByteString& /*ciphertext*/,
                                        ByteString& /*sharedSecret*/)
 {
-	ERROR_MSG("Classic McEliece unavailable: built without WITH_LIBOQS");
+	ERROR_MSG("Classic McEliece unavailable: built without WITH_MCELIECE_RUST");
 	return false;
 }
 
 bool OSSLClassicMcEliece::generateKeyPair(AsymmetricKeyPair** /*ppKeyPair*/,
                                            AsymmetricParameters* /*parameters*/, RNG* /*rng*/)
 {
-	ERROR_MSG("Classic McEliece unavailable: built without WITH_LIBOQS");
+	ERROR_MSG("Classic McEliece unavailable: built without WITH_MCELIECE_RUST");
 	return false;
 }
 
-#endif // WITH_LIBOQS
+#endif // WITH_MCELIECE_RUST
 
-// ─── The rest of the key factory needs no liboqs at all — always compiled ────
+// ─── The rest of the key factory needs no Rust code at all — always compiled ─
 
 unsigned long OSSLClassicMcEliece::getMinKeySize()
 {

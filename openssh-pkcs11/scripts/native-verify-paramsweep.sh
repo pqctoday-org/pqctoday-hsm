@@ -14,6 +14,14 @@
 # KEX + RFC 4252 publickey userauth round trip for all 11 new/existing
 # parameter sets and asserts each one's exact FIPS 204/205 signature length.
 #
+# 2026-12-18 (OpenSSH 10.6p2): also runs the token-backed composite key
+# ssh-mldsa44-ed25519 (two token keys, two C_Sign calls, checked against
+# stock OpenSSH's software verifier incl. tamper tests) and the
+# sntrup761x25519-sha512 KEX. Runs on Linux as well as macOS: set
+# OPENSSL_DIR to an OpenSSL >= 3.6 prefix and SOFTHSM_NATIVE to the native
+# libsofthsmv3 (.so/.dylib); the script adds OPENSSL_DIR/lib to the loader
+# path itself.
+#
 # This does NOT replace the WASM smoke tests (sm1/sm5/sm6) — it is what
 # stood in for them here. Run sm6-paramsweep-smoke.cjs for real the next time
 # dist/ is rebuilt with emcc available (see STATUS.md).
@@ -31,8 +39,10 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"      # openssh-pkcs11/
 HSM_ROOT="$(cd "$ROOT/.." && pwd)"            # pqctoday-hsm/
-OPENSSH_VERSION="V_10_3_P1"
-OPENSSH_SRC="$ROOT/build/openssh-src"
+OPENSSH_VERSION="V_10_6_P2"
+# Own source tree by default, so a WASM build (build/openssh-src) and this
+# native build can run at the same time without clobbering each other.
+OPENSSH_SRC="${OPENSSH_SRC:-$ROOT/build/openssh-src-native}"
 VERIFY_DIR="$ROOT/build/native-verify"
 
 OPENSSL_DIR="${OPENSSL_DIR:-$(brew --prefix openssl@3 2>/dev/null || true)}"
@@ -41,6 +51,11 @@ if [[ ! -f "$SOFTHSM_NATIVE" ]]; then
     SOFTHSM_NATIVE="$HSM_ROOT/build/src/lib/libsofthsmv3.so"
 fi
 
+# A non-system OpenSSL prefix: its own binaries and the test need its libs.
+if [[ -n "$OPENSSL_DIR" && -d "$OPENSSL_DIR/lib" ]]; then
+    export LD_LIBRARY_PATH="$OPENSSL_DIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export DYLD_LIBRARY_PATH="$OPENSSL_DIR/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+fi
 if [[ -z "$OPENSSL_DIR" || ! -x "$OPENSSL_DIR/bin/openssl" ]]; then
     echo "[native-verify] ERROR: OpenSSL >=3.5 dir not found (set OPENSSL_DIR)" >&2
     exit 1
@@ -100,5 +115,5 @@ objectstore.backend = file
 directories.tokendir = $VERIFY_DIR/tokens
 EOF
 
-echo "[native-verify] running parameter sweep (11 ML-DSA/SLH-DSA variants)..."
+echo "[native-verify] running sweep (11 ML-DSA/SLH-DSA variants + ssh-mldsa44-ed25519 + sntrup761 KEX)..."
 SOFTHSM2_CONF="$VERIFY_DIR/softhsm2.conf" "$OPENSSH_SRC/native_paramsweep_test" "$SOFTHSM_NATIVE"

@@ -535,7 +535,12 @@ bp384 = { version = "0.14.0", default-features = false, features = ["arithmetic"
 ecdsa017 = { package = "ecdsa", version = "0.17", default-features = false, features = ["algorithm", "der"] }
 # Cross-validation oracle only (Phase 0.9/0.6 of the FrodoKEM/McEliece/HQC plan) —
 # native liboqs bindings, dev-dependency only so it never has to cross the wasm32
-# target; the engine's shipping crypto never depends on this.
+# target; the engine's shipping crypto never depends on this. TEST-ONLY CHECKER:
+# it vendors a fixed old liboqs (0.10.x) whose Classic McEliece code gets no
+# fixes here, so it is an independent second opinion for the unit tests (the
+# FrodoKEM and mceliece6688128 round trips in src/native/encrypt.rs), never a
+# reference of record; the official KAT files are. The C++ engine no longer
+# uses liboqs at all (2026-12-18).
 oqs = { version = "0.10", default-features = false, features = ["kems", "vendored"] }
 
 [patch.crates-io]

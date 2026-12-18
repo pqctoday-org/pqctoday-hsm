@@ -42,6 +42,8 @@ RUN cmake -S . -B build \
         -DWITH_OBJECTSTORE_BACKEND_DB=yes \
         -DWITH_SQLITE3=ON \
         -DBUILD_TESTS=OFF \
+        # MLS interop does not use Classic McEliece; building it needs cargo.
+        -DWITH_MCELIECE_RUST=OFF \
         -DOPENSSL_ROOT_DIR=/usr/local/openssl \
         -DOPENSSL_INCLUDE_DIR=/usr/local/openssl/include \
     && cmake --build build --target softhsmv3 -j"$(nproc)"
