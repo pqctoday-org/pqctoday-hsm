@@ -34,6 +34,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <arpa/inet.h>
 
 #include <daemon.h>
 #include <library.h>
@@ -293,16 +295,6 @@ void wasm_setup_config(int unused)
     peer_data.cert_policy = (wasm_auth_mode == 1) ? CERT_ALWAYS_SEND : CERT_SEND_IF_ASKED;
     peer_data.unique      = UNIQUE_NO;
     peer_data.keyingtries = 1;
-    /* WASM_IKE_REKEY_SECS: IKE_SA rekey time in seconds (default: charon's
-     * own, i.e. effectively none inside a short browser session). Lets a
-     * test or the workshop show a real IKE_SA rekey. */
-    {
-        const char *rk = getenv("WASM_IKE_REKEY_SECS");
-        if (rk && atoi(rk) > 0)
-        {
-            peer_data.rekey_time = atoi(rk);
-        }
-    }
     /* RFC 8784 post-quantum preshared key. WASM_PPK_ID names the PPK,
      * WASM_PPK carries its secret (plain string), WASM_PPK_REQUIRED=1 makes
      * the peer refuse an IKE_SA without it. The secret goes into the same
@@ -538,16 +530,6 @@ void wasm_setup_config(int unused)
     memset(&child_data, 0, sizeof(child_data));
     child_data.mode = MODE_TUNNEL;
     child_data.start_action = ACTION_NONE;
-    /* WASM_CHILD_REKEY_SECS: CHILD_SA rekey time in seconds (same purpose as
-     * WASM_IKE_REKEY_SECS). */
-    {
-        const char *rk = getenv("WASM_CHILD_REKEY_SECS");
-        if (rk && atoi(rk) > 0)
-        {
-            child_data.lifetime.time.rekey = atoi(rk);
-            child_data.lifetime.time.life  = atoi(rk) * 4;
-        }
-    }
     child_cfg = child_cfg_create("wasm-child", &child_data);
     child_cfg->add_proposal(child_cfg, proposal_create_from_string(PROTO_ESP,
                                                                    (char *)proposal_esp));
@@ -630,6 +612,92 @@ void wasm_setup_config(int unused)
         }
     }
 
+}
+
+
+/*─────────────────────────────────────────────────────────────────────*/
+/* wasm_tick — timed rekey trigger (initiator only)                    */
+/*─────────────────────────────────────────────────────────────────────*/
+
+/* charon's scheduler and processor never run in this single-threaded build
+ * (messages are processed synchronously inside the receive loop), so
+ * peer_cfg rekey_time / child lifetimes are never acted on. To let the
+ * workshop and the headless test show a real rekey, socket_wasm.c's receive
+ * loop wakes up every wasm_tick_poll_ms() and calls wasm_tick(), which
+ * starts a CHILD_SA rekey WASM_CHILD_REKEY_SECS and an IKE_SA rekey
+ * WASM_IKE_REKEY_SECS seconds after the IKE_SA first shows up ESTABLISHED
+ * (initiator only; a rekey of each kind is done once). Unset = no polling. */
+static int tick_ike_secs, tick_child_secs, tick_cfg_read;
+
+int wasm_tick_poll_ms(void)
+{
+    if (!tick_cfg_read)
+    {
+        const char *i = getenv("WASM_IKE_REKEY_SECS");
+        const char *c = getenv("WASM_CHILD_REKEY_SECS");
+        const char *r = getenv("WASM_ROLE");
+        tick_cfg_read = 1;
+        if (r && !strcmp(r, "initiator"))
+        {
+            tick_ike_secs = i ? atoi(i) : 0;
+            tick_child_secs = c ? atoi(c) : 0;
+        }
+    }
+    return (tick_ike_secs > 0 || tick_child_secs > 0) ? 500 : 0;
+}
+
+void wasm_tick(void)
+{
+    static time_t established_at;
+    static int ike_done, child_done;
+    ike_sa_t *ike_sa;
+    time_t now = time(NULL);
+
+    if (!charon || !charon->ike_sa_manager || !wasm_tick_poll_ms())
+    {
+        return;
+    }
+    ike_sa = charon->ike_sa_manager->checkout_by_name(
+                                    charon->ike_sa_manager, "wasm", FALSE);
+    if (!ike_sa)
+    {
+        return;
+    }
+    if (ike_sa->get_state(ike_sa) == IKE_ESTABLISHED)
+    {
+        if (!established_at)
+        {
+            established_at = now;
+        }
+        if (tick_child_secs > 0 && !child_done &&
+            now - established_at >= tick_child_secs)
+        {
+            enumerator_t *e = ike_sa->create_child_sa_enumerator(ike_sa);
+            child_sa_t *child;
+            protocol_id_t proto = 0;
+            uint32_t spi = 0;
+            if (e->enumerate(e, &child))
+            {
+                proto = child->get_protocol(child);
+                spi = child->get_spi(child, TRUE);
+            }
+            e->destroy(e);
+            child_done = 1;
+            if (spi)
+            {
+                DBG1(DBG_CFG, "WASM: starting CHILD_SA rekey (spi %.8x)", ntohl(spi));
+                ike_sa->rekey_child_sa(ike_sa, proto, spi);
+            }
+        }
+        else if (tick_ike_secs > 0 && !ike_done &&
+                 now - established_at >= tick_ike_secs)
+        {
+            ike_done = 1;
+            DBG1(DBG_CFG, "WASM: starting IKE_SA rekey");
+            ike_sa->rekey(ike_sa);
+        }
+    }
+    charon->ike_sa_manager->checkin(charon->ike_sa_manager, ike_sa);
 }
 
 /*─────────────────────────────────────────────────────────────────────*/
