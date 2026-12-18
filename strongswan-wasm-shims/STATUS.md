@@ -20,8 +20,9 @@ detail on everything below.
 - **RFC 7383 IKEv2 message fragmentation** — on by default
   (`WASM_FRAGMENTATION=no` to opt out).
 - **RFC 9370 multiple key exchanges** — a hybrid proposal string like
-  `aes256-sha256-mlkem768-ke1_ecp256` runs ECP-256 as a real Additional Key
-  Exchange over the IKE_INTERMEDIATE task (unmodified strongSwan core parses
+  `aes256-sha256-ecp256-ke1_mlkem768` (classical in IKE_SA_INIT, ML-KEM-768 as
+  Additional Key Exchange 1, the order of draft-ietf-ipsecme-ikev2-mlkem
+  Appendix A) runs ML-KEM-768 as a real Additional Key Exchange over the IKE_INTERMEDIATE task (unmodified strongSwan core parses
   the `ke1_..ke7_` prefixes; nothing in the WASM patch disables it).
 - **CHILD_SA negotiation** — `kernel_wasm.c` (Tier A stub `kernel_ipsec_t`)
   lets a real CHILD_SA negotiate (real proposals, nonces, traffic selectors,

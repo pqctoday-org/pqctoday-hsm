@@ -161,12 +161,15 @@ enumerator_t *wasm_create_ike_enum(backend_t *this,
 
 static const char *proposal_ike_classical = "aes256-sha256-ecp256";
 static const char *proposal_ike_pqc       = "aes256-sha256-mlkem768";
-/* RFC 9370 multi-KE hybrid: ML-KEM-768 is the IKE_SA_INIT key exchange,
- * ECP-256 runs as Additional Key Exchange 1 in a real IKE_INTERMEDIATE
- * round. 6.0.5 parses the ke1_ prefix via additional_key_exchange_parser
- * (key_exchange.c, registered in key_exchange_init). The previous string
- * "...mlkem768-ecp256" merely offered both as KE alternatives. */
-static const char *proposal_ike_hybrid    = "aes256-sha256-mlkem768-ke1_ecp256";
+/* RFC 9370 multi-KE hybrid, in the order of draft-ietf-ipsecme-ikev2-mlkem
+ * Appendix A: the classical key exchange (ECP-256) is the IKE_SA_INIT key
+ * exchange and ML-KEM-768 runs as Additional Key Exchange 1 in a real
+ * IKE_INTERMEDIATE round. strongSwan parses the ke1_ prefix via
+ * additional_key_exchange_parser (key_exchange.c, registered in
+ * key_exchange_init). Until 2026-12 this string had the two reversed
+ * ("...mlkem768-ke1_ecp256"); "...mlkem768-ecp256" would merely offer both
+ * as KE alternatives. */
+static const char *proposal_ike_hybrid    = "aes256-sha256-ecp256-ke1_mlkem768";
 static const char *proposal_esp           = "aes256-sha256";
 
 /* Implemented in kernel_wasm.c — registers the Tier A stub kernel_ipsec_t
