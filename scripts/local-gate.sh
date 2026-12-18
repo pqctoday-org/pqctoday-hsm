@@ -24,7 +24,7 @@
 #      engine built to wasm in a digest-pinned emsdk image — plan 2.E)
 #  11. (--acvp-wasm)  20-suite ACVP wasm harness              [opt-in, slow]
 #  12. (--release-xmss) XMSS/XMSS^MT round trip vs RELEASE wasm build  [opt-in, ~15s]
-#  13. (--tls-interop) §3.3.3 hybrid TLS groups vs real OpenSSL 3.6  [opt-in]
+#  13. (--tls-interop) §3.3.3 hybrid TLS groups vs real OpenSSL 3.5+  [opt-in]
 #  14. (--javajce) JavaJCE provider suite (mvn test) in pqc-dev-sandbox  [opt-in]
 #  15. (--javajce-remote) JavaJCE-remote gRPC provider suite vs live pqc-grpc  [opt-in]
 #  16. (--openssl-provider) vendored pkcs11-provider vs real OpenSSL 3.5, both
@@ -943,20 +943,17 @@ if [[ $RUN_TLS_INTEROP == 1 ]]; then
   # locally (src/server/secp384r1mlkem1024.rs) because rustls 0.23 lacks it, and
   # a locally-composed hybrid MUST be proven against an independent peer: a
   # reversed combiner agrees perfectly with itself and with nobody else. OpenSSL
-  # 3.6 has the group natively, so it is that peer.
-  #
-  # The container ships OpenSSL 3.5.6, which has ML-KEM but NOT this hybrid, so
-  # point OPENSSL_BIN at a >= 3.6 build. One way, if a container on this host has
-  # one (e.g. the sandbox network image):
-  #   docker exec <ossl36-container> tar -cf - -C /usr/local ssl \
-  #     | docker exec -i $RUST_CONTAINER tar -xf - -C /usr/local
-  # then LD_LIBRARY_PATH=/usr/local/ssl/lib OPENSSL_BIN=/usr/local/ssl/bin/openssl.
-  # The test FAILS (never skips) if the tool is missing or too old.
+  # has the group natively, so it is that peer: checked 2026-12-18 on OpenSSL
+  # 3.5.10, whose `openssl list -tls-groups` lists SecP384r1MLKEM1024 and whose
+  # s_client/s_server negotiate it (earlier 3.5.x releases were not tested).
+  # The container's /usr/local/ssl (3.5.10) is the default peer; override with
+  # OPENSSL_BIN/OPENSSL_LIB_DIR. The test FAILS (never skips) if the tool is
+  # missing or does not list the group.
   OSSL_BIN="${OPENSSL_BIN:-/usr/local/ssl/bin/openssl}"
   OSSL_LIB="${OPENSSL_LIB_DIR:-/usr/local/ssl/lib}"
   # `touch` first: cargo has missed source changes across this bind mount, and a
   # stale binary once made a deliberately-sabotaged combiner report all-green.
-  run_step "§3.3.3 hybrid TLS groups vs OpenSSL 3.6" \
+  run_step "§3.3.3 hybrid TLS groups vs OpenSSL 3.5+" \
     "cd $AG_KMIP && touch src/server/secp384r1mlkem1024.rs && \
      LD_LIBRARY_PATH=$OSSL_LIB OPENSSL_BIN=$OSSL_BIN RUST_MIN_STACK=134217728 \
      cargo test --quiet --test secp384r1mlkem1024_interop -- --ignored --test-threads=1"

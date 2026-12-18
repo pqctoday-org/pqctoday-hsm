@@ -1,5 +1,5 @@
 //! Interop proof for `SecP384r1MLKEM1024` (`0x11ed`) against a real,
-//! independent implementation — OpenSSL 3.6. Relocated verbatim from
+//! independent implementation — OpenSSL 3.5 or later. Relocated verbatim from
 //! `pqctoday-kmip/tests/` (2026-08-24, WP2) when the group's own crate moved
 //! to `pqctoday-tls` — see that crate's module doc for why. Only the import
 //! path changed (`pqctoday_kmip::server::*` → `pqctoday_tls::*`).
@@ -10,14 +10,14 @@
 //! order or the share layout is reversed, both sides reverse it identically and
 //! agree perfectly — while every other implementation on earth disagrees. Only a
 //! handshake against a peer that did NOT come from this codebase proves the wire
-//! format. OpenSSL 3.6 has `SecP384r1MLKEM1024` natively, so it is that peer.
+//! format. OpenSSL (3.5 and later) has `SecP384r1MLKEM1024` natively, so it is that peer.
 //!
-//! **Venue: `#[ignore]`.** It needs an OpenSSL ≥ 3.6 binary that lists the
-//! group. Run via `scripts/local-gate.sh --tls-interop`, or directly:
+//! **Venue: `#[ignore]`.** It needs an OpenSSL ≥ 3.5 binary that lists the
+//! group (verified with 3.5.10; earlier 3.5.x not tested). Run via `scripts/local-gate.sh --tls-interop`, or directly:
 //!
 //! ```bash
 //! cargo test --test secp384r1mlkem1024_interop -- --ignored --nocapture
-//! OPENSSL_BIN=/usr/local/openssl-3.6/bin/openssl \
+//! OPENSSL_BIN=/usr/local/ssl/bin/openssl \
 //!   cargo test --test secp384r1mlkem1024_interop -- --ignored --nocapture
 //! ```
 
@@ -39,11 +39,11 @@ fn require_openssl_with_group() -> String {
     let out = Command::new(&bin)
         .args(["list", "-tls-groups"])
         .output()
-        .unwrap_or_else(|e| panic!("cannot run `{bin}`: {e}. Set OPENSSL_BIN to an OpenSSL >= 3.6"));
+        .unwrap_or_else(|e| panic!("cannot run `{bin}`: {e}. Set OPENSSL_BIN to an OpenSSL >= 3.5"));
     let groups = String::from_utf8_lossy(&out.stdout).to_lowercase();
     assert!(
         groups.contains("secp384r1mlkem1024"),
-        "`{bin}` does not offer SecP384r1MLKEM1024 (needs OpenSSL >= 3.6). \
+        "`{bin}` does not offer SecP384r1MLKEM1024 (needs OpenSSL >= 3.5 that lists it). \
          Groups reported: {groups}"
     );
     bin
@@ -153,7 +153,7 @@ fn openssl_client(bin: &str, port: u16, groups: &str) -> HandshakeOutcome {
 }
 
 #[test]
-#[ignore = "needs OpenSSL >= 3.6; run via scripts/local-gate.sh --tls-interop"]
+#[ignore = "needs OpenSSL >= 3.5 with the group; run via scripts/local-gate.sh --tls-interop"]
 fn openssl_36_completes_a_handshake_using_our_secp384r1mlkem1024() {
     let bin = require_openssl_with_group();
     let port = spawn_server(vec![SECP384R1MLKEM1024]);
@@ -166,7 +166,7 @@ fn openssl_36_completes_a_handshake_using_our_secp384r1mlkem1024() {
 
     assert!(
         r.established,
-        "OpenSSL 3.6 could NOT complete a handshake against our \
+        "OpenSSL could NOT complete a handshake against our \
          SecP384r1MLKEM1024.\n{}",
         r.output
     );
@@ -184,7 +184,7 @@ fn openssl_36_completes_a_handshake_using_our_secp384r1mlkem1024() {
 }
 
 #[test]
-#[ignore = "needs OpenSSL >= 3.6; run via scripts/local-gate.sh --tls-interop"]
+#[ignore = "needs OpenSSL >= 3.5 with the group; run via scripts/local-gate.sh --tls-interop"]
 fn a_classical_only_client_is_refused_by_the_quantum_safe_group_set() {
     let bin = require_openssl_with_group();
     let port = spawn_server(vec![SECP384R1MLKEM1024]);
@@ -200,7 +200,7 @@ fn a_classical_only_client_is_refused_by_the_quantum_safe_group_set() {
 }
 
 #[test]
-#[ignore = "needs OpenSSL >= 3.6; run via scripts/local-gate.sh --tls-interop"]
+#[ignore = "needs OpenSSL >= 3.5 with the group; run via scripts/local-gate.sh --tls-interop"]
 fn all_three_mandated_groups_negotiate_against_openssl() {
     let bin = require_openssl_with_group();
 

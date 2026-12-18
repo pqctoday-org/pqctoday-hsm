@@ -666,7 +666,7 @@ bash scripts/test-openssl-provider.sh
 ```
 
 Key environment overrides (defaults target the project's own dev container —
-override for a local run): `OPENSSL_BIN` (must be OpenSSL ≥ 3.6, default
+override for a local run): `OPENSSL_BIN` (must be OpenSSL ≥ 3.5, default
 `/usr/local/ssl/bin/openssl`), `HSM_ROOT` (defaults to this script's own repo
 root — always overridable, and self-locating so a `git worktree` checkout
 tests itself rather than silently loading the main tree's binaries),
