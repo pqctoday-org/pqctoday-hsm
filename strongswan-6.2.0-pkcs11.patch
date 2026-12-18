@@ -28,10 +28,10 @@ index a2a1bcf..4119fb1 100644
  libstrongswan_pkcs11_la_LDFLAGS = -module -avoid-version
 diff --git b/src/libstrongswan/plugins/pkcs11/README.md b/src/libstrongswan/plugins/pkcs11/README.md
 new file mode 100644
-index 0000000..2367fe6
+index 0000000..db6fd28
 --- /dev/null
 +++ b/src/libstrongswan/plugins/pkcs11/README.md
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,116 @@
 +# strongswan-pkcs11 — PQC-enabled strongSwan PKCS#11 plugin
 +
 +A drop-in replacement for strongSwan's stock `pkcs11` plugin, extended so that
@@ -56,6 +56,14 @@ index 0000000..2367fe6
 +| `test_ss.c` | Minimal standalone smoke of the key-type constants |
 +
 +## Build
++
++**2026-12 update — this folder is now based on strongSwan 6.2.0.** Upstream 6.2.0
++ships ML-DSA in the pkcs11 plugin and a complete PKCS#11 v3.2 `pkcs11.h`, so this folder
++only adds ML-KEM (`pkcs11_kem.*`), SLH-DSA, Ed448/Ed25519, the WASM token login and the
++MODP removal on top of upstream's files. Its patch form is
++`../strongswan-6.2.0-pkcs11.patch` (`../regen-strongswan-pkcs11-patch.sh 6.2.0`). The
++paragraph below describes the older 6.0.7 sandbox flow, which still uses the legacy
++`../strongswan-pkcs11.patch` file and not this folder.
 +
 +**Confirmed baseline: strongSwan 6.0.7.** `../strongswan-pkcs11.patch` (which
 +overlays this directory's sources onto `src/libstrongswan/plugins/pkcs11/`) is
@@ -183,7 +191,7 @@ index 95cb7a2..24f917c 100644
  				}
 diff --git b/src/libstrongswan/plugins/pkcs11/pkcs11_kem.c b/src/libstrongswan/plugins/pkcs11/pkcs11_kem.c
 new file mode 100644
-index 0000000..ab2f867
+index 0000000..dc9e4b6
 --- /dev/null
 +++ b/src/libstrongswan/plugins/pkcs11/pkcs11_kem.c
 @@ -0,0 +1,571 @@
@@ -385,7 +393,7 @@ index 0000000..ab2f867
 +		case ML_KEM_512:  return value.len == 800;
 +		case ML_KEM_768:  return value.len == 1184;
 +		case ML_KEM_1024: return value.len == 1568;
-+		default:          return key_exchange_verify_pubkey(group, value);
++		default:          return key_exchange_check_pubkey_len(group, value);
 +	}
 +}
 +

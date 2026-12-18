@@ -196,7 +196,7 @@ static bool pkcs11_kem_verify_pubkey(key_exchange_method_t group, chunk_t value)
 		case ML_KEM_512:  return value.len == 800;
 		case ML_KEM_768:  return value.len == 1184;
 		case ML_KEM_1024: return value.len == 1568;
-		default:          return key_exchange_verify_pubkey(group, value);
+		default:          return key_exchange_check_pubkey_len(group, value);
 	}
 }
 
