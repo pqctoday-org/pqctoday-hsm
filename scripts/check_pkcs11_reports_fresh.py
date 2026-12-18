@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -60,21 +61,70 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def _mapped_worktree_env(top: Path) -> dict[str, str] | None:
+    """Git environment for a linked worktree seen through a remapped mount.
+
+    A linked worktree's ``.git`` is a FILE naming an absolute host path
+    (``gitdir: <main>/.git/worktrees/<name>``). Inside the gate container the
+    workspace is mounted somewhere else, so that path does not exist and every
+    git call fails with exit 128. The same directory is still reachable next
+    to the checkout, so look for the longest tail of the recorded path under
+    one of the checkout's parent directories and point git at it. (Same
+    approach as kmip/conformance/check_report_fresh.py.)
+    """
+    dotgit = top / ".git"
+    if not dotgit.is_file():
+        return None
+    text = dotgit.read_text()
+    first = text.splitlines()[0] if text else ""
+    if not first.startswith("gitdir:"):
+        return None
+    parts = Path(first[len("gitdir:"):].strip()).parts
+    for parent in top.parents:
+        for i in range(1, len(parts)):
+            cand = parent.joinpath(*parts[i:])
+            if (cand / "HEAD").is_file() and (cand / "commondir").is_file():
+                return {"GIT_DIR": str(cand), "GIT_WORK_TREE": str(top)}
+    return None
+
+
+_GIT_ENV: dict[str, str] | None = None
+
+
+def _git(args: list[str], cwd: Path = ROOT) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", *args], cwd=cwd, capture_output=True, text=True, env=_GIT_ENV,
+    )
+
+
 def git_root() -> Path:
-    out = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"],
-        cwd=ROOT, capture_output=True, text=True, check=True,
-    ).stdout.strip()
-    return Path(out)
+    global _GIT_ENV
+    res = _git(["rev-parse", "--show-toplevel"])
+    if res.returncode != 0:
+        # Not resolvable as-is: try the remapped linked-worktree layout.
+        extra = _mapped_worktree_env(ROOT)
+        if extra is None:
+            sys.stderr.write(res.stderr)
+            raise SystemExit("check_pkcs11_reports_fresh: not inside a git checkout")
+        _GIT_ENV = {**os.environ, **extra}
+        res = _git(["rev-parse", "--show-toplevel"])
+        if res.returncode != 0:
+            sys.stderr.write(res.stderr)
+            raise SystemExit("check_pkcs11_reports_fresh: git cannot read this worktree")
+    return Path(res.stdout.strip())
 
 
 def head_commit(short: bool = False) -> str:
-    args = ["git", "rev-parse"] + (["--short"] if short else []) + ["HEAD"]
-    return subprocess.run(args, cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
+    args = ["rev-parse"] + (["--short"] if short else []) + ["HEAD"]
+    res = _git(args)
+    if res.returncode != 0:
+        sys.stderr.write(res.stderr)
+        raise SystemExit("check_pkcs11_reports_fresh: cannot read HEAD")
+    return res.stdout.strip()
 
 
 def head_blob(root: Path, rel: Path) -> str | None:
-    res = subprocess.run(["git", "show", f"HEAD:{rel.as_posix()}"], cwd=root, capture_output=True, text=True)
+    res = _git(["show", f"HEAD:{rel.as_posix()}"], cwd=root)
     return res.stdout if res.returncode == 0 else None
 
 
