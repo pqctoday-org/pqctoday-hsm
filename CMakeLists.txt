@@ -264,14 +264,44 @@ if(NOT EMSCRIPTEN AND BUILD_TESTS)
     target_link_libraries(dump_int_param ${OPENSSL_LIBRARIES})
 
     # lms-xdr-verify: phase-4 R9 test helper. Verifies an HSS-token-signed
-    # signature using OpenSSL 3.6.3's own native LMS implementation,
+    # signature using OpenSSL's own native LMS implementation,
     # independent of the pkcs11-provider and the engine — see the file's
     # own header comment for why the openssl CLI can't reach this path
     # (the "xdr" LMS decoder has no PEM/DER auto-detect entry) and why two
     # HSS-vs-bare-LMS wire-format strips are needed first. Driven by T24.
-    add_executable(lms_xdr_verify scripts/lms-xdr-verify.c)
-    target_include_directories(lms_xdr_verify PRIVATE ${OPENSSL_INCLUDE_DIR})
-    target_link_libraries(lms_xdr_verify ${OPENSSL_LIBRARIES})
+    #
+    # TEST-ONLY CHECKER ON AN END-OF-LIFE LINE. The engines and provider use
+    # OpenSSL 3.5 (long-term support), which has no LMS. Native LMS arrived in
+    # 3.6 (off by default, needs `enable-lms`). So this one target links a
+    # SEPARATE OpenSSL 3.6.5 built with enable-lms under its own prefix
+    # (scripts/gate-container/openssl-lms-oracle.sh, /opt/openssl-lms-oracle),
+    # selected with -DLMS_ORACLE_ROOT=<prefix>. It is never linked into an
+    # engine, the provider or any shipped bundle. Without LMS_ORACLE_ROOT the
+    # target is not built and the LMS cross-check cannot run (the gate fails
+    # loudly instead of passing without it).
+    set(LMS_ORACLE_ROOT "" CACHE PATH
+        "Prefix of the test-only OpenSSL 3.6 built with enable-lms (LMS checker); empty = no LMS checker")
+    if(LMS_ORACLE_ROOT)
+        find_library(LMS_ORACLE_CRYPTO NAMES crypto
+                     HINTS ${LMS_ORACLE_ROOT}/lib ${LMS_ORACLE_ROOT}/lib64
+                     NO_DEFAULT_PATH)
+        if(NOT LMS_ORACLE_CRYPTO OR NOT EXISTS ${LMS_ORACLE_ROOT}/include/openssl/evp.h)
+            message(FATAL_ERROR "LMS_ORACLE_ROOT=${LMS_ORACLE_ROOT} has no libcrypto/headers")
+        endif()
+        get_filename_component(LMS_ORACLE_LIBDIR ${LMS_ORACLE_CRYPTO} DIRECTORY)
+        add_executable(lms_xdr_verify scripts/lms-xdr-verify.c)
+        # The oracle's headers must win over the 3.5 headers used elsewhere.
+        target_include_directories(lms_xdr_verify BEFORE PRIVATE ${LMS_ORACLE_ROOT}/include)
+        target_link_libraries(lms_xdr_verify ${LMS_ORACLE_CRYPTO})
+        # DT_RPATH (not RUNPATH) so the oracle's libcrypto.so.3 is found even
+        # when LD_LIBRARY_PATH points at the 3.5 build, as the harness sets it.
+        set_target_properties(lms_xdr_verify PROPERTIES
+            BUILD_RPATH ${LMS_ORACLE_LIBDIR} SKIP_BUILD_RPATH OFF)
+        target_link_options(lms_xdr_verify PRIVATE -Wl,--disable-new-dtags)
+        message(STATUS "lms_xdr_verify: LMS checker = ${LMS_ORACLE_CRYPTO} (test-only, not an engine dependency)")
+    else()
+        message(STATUS "lms_xdr_verify: NOT built (set -DLMS_ORACLE_ROOT=<OpenSSL 3.6 with enable-lms prefix> for the LMS cross-check)")
+    endif()
 
     # hss-pubkey-dump: phase-4 R9 test helper — raw CKA_VALUE export for a
     # token's HSS public key via direct PKCS#11 calls (no SPKI encoder
@@ -350,9 +380,21 @@ if(NOT EMSCRIPTEN AND BUILD_TESTS)
     # ever exporting the intermediate key material. Plain OpenSSL linking
     # (loads pkcs11-provider at runtime like any application), no
     # provider-internal symbols needed.
-    add_executable(skey_flow_probe scripts/skey-flow-probe.c)
-    target_include_directories(skey_flow_probe PRIVATE ${OPENSSL_INCLUDE_DIR})
-    target_link_libraries(skey_flow_probe ${OPENSSL_LIBRARIES})
+    # Built only if the OpenSSL in use really has EVP_KDF_derive_SKEY (a
+    # feature check, not a version test): OpenSSL 3.5 has EVP_SKEY but not the
+    # derive-to-SKEY KDF calls (added in 3.6). The gate reports the probe's
+    # cases as SKIPPED with this reason, never as passed.
+    include(CheckSymbolExists)
+    set(CMAKE_REQUIRED_INCLUDES ${OPENSSL_INCLUDE_DIR})
+    check_symbol_exists(EVP_KDF_derive_SKEY "openssl/kdf.h" HAVE_EVP_KDF_DERIVE_SKEY)
+    unset(CMAKE_REQUIRED_INCLUDES)
+    if(HAVE_EVP_KDF_DERIVE_SKEY)
+        add_executable(skey_flow_probe scripts/skey-flow-probe.c)
+        target_include_directories(skey_flow_probe PRIVATE ${OPENSSL_INCLUDE_DIR})
+        target_link_libraries(skey_flow_probe ${OPENSSL_LIBRARIES})
+    else()
+        message(STATUS "skey_flow_probe: SKIPPED — OpenSSL ${OPENSSL_VERSION} has no EVP_KDF_derive_SKEY (3.6+)")
+    endif()
 
     # shake-sign-probe: phase-8 R38 test helper — drives EVP_DigestSign*
     # directly with a SHAKE128/256 digest name, bypassing the openssl(1)

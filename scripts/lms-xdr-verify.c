@@ -2,7 +2,7 @@
    SPDX-License-Identifier: AGPL-3.0-only */
 
 /* lms-xdr-verify: phase-4 R9 cross-implementation proof. Verifies an
- * HSS-token-produced signature using OpenSSL 3.6.3's OWN, independent,
+ * HSS-token-produced signature using OpenSSL 3.6's OWN (a separate, test-only build, see CMakeLists.txt), independent,
  * from-scratch LMS implementation — never the pkcs11-provider, never the
  * engine's own C_Verify. "Token signs, an unrelated implementation
  * verifies" is the actual point of this check (see the phase-4 plan's R9

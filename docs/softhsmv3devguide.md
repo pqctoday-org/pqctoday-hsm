@@ -218,7 +218,7 @@ via `C_DeriveKey`. All use OpenSSL EVP KDF / `EVP_PKEY_CTX` APIs — no legacy p
 | Tool | Minimum | Notes |
 | --- | --- | --- |
 | CMake | 3.16 | |
-| OpenSSL | 3.5.0 | CMake enforces this floor with `FATAL_ERROR`; 3.6.2+ is needed for `CKA_SEED` deterministic ML-DSA/ML-KEM/SLH-DSA keygen (OpenSSL's seed `OSSL_PARAM` support), and CI is pinned to 3.6.3 |
+| OpenSSL | 3.5.0 | CMake enforces this floor with `FATAL_ERROR`; `CKA_SEED` deterministic ML-DSA/ML-KEM/SLH-DSA keygen uses OpenSSL's seed `OSSL_PARAM` support (present in 3.5), and CI is pinned to 3.5.10 |
 | C++ compiler | C++17 | g++ 11+ or clang++ 14+ |
 | Emscripten (WASM) | 3.1.50+ | WASM target only |
 

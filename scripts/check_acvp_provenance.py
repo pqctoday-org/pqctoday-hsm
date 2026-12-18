@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """Provenance guard for tests/acvp/*.json — WS-0.4 of the PKCS#11 v3.2
 coverage remediation plan (docs/remediation-plan-pkcs11-v32-coverage-
 2026-08-29.md).
@@ -36,9 +37,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
+import http.client
 import json
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -59,7 +63,44 @@ SELF_GENERATED_MARKERS = (
     "self generated",
 )
 
-FETCH_TIMEOUT_S = 20
+FETCH_TIMEOUT_S = 60
+FETCH_MAX_ATTEMPTS = 3
+
+
+def fetch_source_sha256(source_url: str, cache: dict[str, str] | None = None) -> str:
+    if cache is not None and source_url in cache:
+        return cache[source_url]
+
+    last_err: Exception | None = None
+    for attempt in range(1, FETCH_MAX_ATTEMPTS + 1):
+        try:
+            req = urllib.request.Request(
+                source_url,
+                headers={
+                    "User-Agent": "pqctoday-hsm-provenance-check/1.0",
+                    "Accept-Encoding": "gzip",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S) as resp:
+                raw_bytes = resp.read()
+                encoding = resp.headers.get("Content-Encoding", "").lower()
+            content = gzip.decompress(raw_bytes) if "gzip" in encoding else raw_bytes
+            actual_sha = hashlib.sha256(content).hexdigest()
+            if cache is not None:
+                cache[source_url] = actual_sha
+            return actual_sha
+        except urllib.error.HTTPError as e:
+            last_err = e
+            if e.code not in (429, 500, 502, 503, 504) or attempt == FETCH_MAX_ATTEMPTS:
+                raise
+        except (urllib.error.URLError, TimeoutError, http.client.IncompleteRead, OSError) as e:
+            last_err = e
+            if attempt == FETCH_MAX_ATTEMPTS:
+                raise
+        time.sleep(attempt)
+
+    assert last_err is not None
+    raise last_err
 
 
 def find_provenance_blocks(doc: dict) -> dict[str, dict]:
@@ -70,7 +111,12 @@ def find_provenance_blocks(doc: dict) -> dict[str, dict]:
     return blocks
 
 
-def check_block(key: str, block, offline: bool) -> list[str]:
+def check_block(
+    key: str,
+    block,
+    offline: bool,
+    fetch_cache: dict[str, str] | None = None,
+) -> list[str]:
     problems = []
     if not isinstance(block, dict):
         return [f"{key} is not an object"]
@@ -122,14 +168,17 @@ def check_block(key: str, block, offline: bool) -> list[str]:
     source_url = block["source_url"]
     stated_sha = block["source_sha256"].lower()
     try:
-        req = urllib.request.Request(source_url, headers={"User-Agent": "pqctoday-hsm-provenance-check/1.0"})
-        with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S) as resp:
-            content = resp.read()
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as e:
+        actual_sha = fetch_source_sha256(source_url, fetch_cache)
+    except (
+        urllib.error.URLError,
+        urllib.error.HTTPError,
+        TimeoutError,
+        http.client.IncompleteRead,
+        OSError,
+    ) as e:
         problems.append(f"{key}: could not re-fetch source_url ({e}) — run with --offline to skip this check")
         return problems
 
-    actual_sha = hashlib.sha256(content).hexdigest()
     if actual_sha != stated_sha:
         problems.append(
             f"{key}: source_sha256 mismatch — stated {stated_sha}, live fetch of {source_url} hashes to {actual_sha}. "
@@ -151,6 +200,7 @@ def main() -> int:
     files = sorted(ACVP_DIR.glob("*.json"))
     results = {}
     any_fail = False
+    fetch_cache: dict[str, str] = {}
 
     for f in files:
         try:
@@ -168,7 +218,7 @@ def main() -> int:
 
         problems = []
         for key, block in blocks.items():
-            problems.extend(check_block(key, block, args.offline))
+            problems.extend(check_block(key, block, args.offline, fetch_cache))
 
         ok = not problems
         results[f.name] = {"ok": ok, "problems": problems, "tiers": sorted(blocks.keys())}

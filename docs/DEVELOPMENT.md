@@ -14,7 +14,7 @@ pre-push hook that enforces the local gate described in step 4 below.
 | Tool | Minimum version |
 |------|----------------|
 | CMake | 3.16 |
-| OpenSSL | 3.5.0 (native + WASM builds, enforced by `CMakeLists.txt` line 97; also linked by `p11_v32_compliance_test` as an independent oracle) |
+| OpenSSL | 3.5.0 minimum, 3.5.10 pinned (native + WASM builds, floor enforced by `CMakeLists.txt` line 108; also linked by `p11_v32_compliance_test` as an independent oracle) |
 | Emscripten | 3.1.x (WASM build) |
 | C++ compiler | C++17 (GCC 10+, Clang 14+, MSVC 2022+) |
 | CppUnit | 1.15+ (only needed for the legacy upstream test suite under `src/lib/*/test/`) |

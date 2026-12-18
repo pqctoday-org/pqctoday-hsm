@@ -1,5 +1,7 @@
 # deps/ holds build artifacts that are not committed
 # Build scripts generate these:
 #   scripts/build-openssl-wasm.sh → openssl-src/ + openssl-wasm/
+#   scripts/build-openssl-studio-wasm.sh → openssl-studio-src/ (its own OpenSSL 4.1.1 tarball)
 openssl-src/
 openssl-wasm/
+openssl-studio-src/

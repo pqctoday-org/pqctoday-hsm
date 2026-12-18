@@ -18,6 +18,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   reports the KEX and host-key names OpenSSH actually negotiated. New tests
   cover the composite key and the `sntrup761x25519-sha512` key exchange.
   Details: `openssh-pkcs11/CHANGELOG.md`.
+- **The engines now build on OpenSSL 3.5.10 (the long-term-support line) instead of 3.6.3.** OpenSSL 3.6 reached
+  end of life on 2026-11-01 and no longer gets security fixes; 3.5 is supported until April 2030 and has every
+  post-quantum algorithm the engines use (ML-KEM, ML-DSA, SLH-DSA, the ML-KEM hybrid TLS groups, KMAC, AES-GCM-SIV).
+  The C++ engine and its browser build are rebuilt against 3.5.10; the pinned source
+  checksum and licence notice follow. What 3.5 lacks is used only by tests or optional extras: the OpenSSL provider
+  no longer offers the NIST security-category and KEM recipient-info key parameters (they return automatically on
+  an OpenSSL that has them), and one OpenSSL-only test helper is skipped. The HSS/LMS signature cross-check keeps
+  running against a separate OpenSSL 3.6.5 built only for that test; it is end of life, never linked into an engine
+  and never shipped.
+- **The OpenSSL Studio bundle builds on OpenSSL 4.1.1, separate from the other engines.** The ML-KEM
+  encrypted-certificate key update (added in 0.33.0) needs CMS KEMRecipientInfo, which OpenSSL 3.5 does not have
+  and 4.1 does. The bundle carries its own pinned 4.1.1 source (own checksum, own licence text, checked against the
+  tarball) and compiles its pkcs11-provider against it; every other engine stays on 3.5.10. The two OpenSSL
+  patches were re-based for 4.x, and the C shims now read ASN.1 strings through accessors, as OpenSSL 4 made
+  them opaque. All 20 encrypted-certificate cases pass on the patched 4.1.1 tree (see
+  `wasm/openssl-studio/README.md`).
 
 ## [0.33.0] — 2026-11-14
 

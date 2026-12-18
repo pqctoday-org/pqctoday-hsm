@@ -18,10 +18,10 @@ gitignored openssl-3.6.2-src tree on one machine. When that tree went
 missing, a rebuild from pristine source silently produced a binary where
 pkcs11: URIs no longer resolved in any CLI command.
 
---- a/apps/openssl.c
-+++ b/apps/openssl.c
-@@ -74,6 +74,21 @@
-     (void)setup_engine_loader();
+--- a1/apps/openssl.c
++++ b1/apps/openssl.c
+@@ -77,6 +77,21 @@
+     (void)setup_ui_method();
  
      /*
 +     * pqctoday "Fix A": register the statically-linked pkcs11-provider in

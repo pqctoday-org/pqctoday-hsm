@@ -470,7 +470,6 @@ scripts/build-openssl-wasm.sh
 scripts/build-pkcs11-provider-wasm.sh
 scripts/build-strongswan-wasm.sh
 scripts/build-wasm.sh
-scripts/check_acvp_provenance.py
 scripts/check_acvp_vector_divergence.py
 scripts/check_gate_steps_can_fail.py
 scripts/check_pkcs11_constants.py

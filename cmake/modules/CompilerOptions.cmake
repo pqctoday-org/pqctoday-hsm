@@ -293,8 +293,8 @@ elseif(WITH_CRYPTO_BACKEND STREQUAL "openssl")
 
     if(EMSCRIPTEN)
         # Skip try_run() / check_library_exists() feature tests under Emscripten
-        # cross-compilation. OpenSSL 3.6.0 is known to provide all of these.
-        message(STATUS "WASM: Skipping OpenSSL feature tests (known OpenSSL 3.6.0 defaults)")
+        # cross-compilation. OpenSSL 3.5 is known to provide all of these.
+        message(STATUS "WASM: Skipping OpenSSL feature tests (known OpenSSL 3.5 defaults)")
         set(HAVE_OPENSSL_SSL_H 1)
         set(HAVE_LIBCRYPTO 1)
         set(WITH_ECC 1)

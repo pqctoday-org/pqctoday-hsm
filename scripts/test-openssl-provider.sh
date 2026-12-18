@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # test-openssl-provider.sh — live coverage harness for the vendored OpenSSL
 # provider (src/vendor/pkcs11-provider) against BOTH PKCS#11 engines, under
-# the real OpenSSL 3.6.3 oracle.
+# the real OpenSSL 3.5.10 oracle (plus a separate, test-only OpenSSL 3.6.5 with
+# enable-lms that is used ONLY to check HSS/LMS signatures: OpenSSL 3.5 has no
+# LMS; see scripts/gate-container/openssl-lms-oracle.sh).
 #
 # Design record: docs/openssl-provider-coverage-audit-2026-08-25.md (§5/§6 —
 # the T-case ids below map to that plan; XFAIL expectations map to gap ids
@@ -22,7 +24,7 @@
 #     filtered from DISPLAY only, never from the pass/fail decision.
 #
 # Environment (defaults match the pqc-rust container; override via env):
-#   OPENSSL_BIN        (default /usr/local/ssl/bin/openssl — must be >= 3.6)
+#   OPENSSL_BIN        (default /usr/local/ssl/bin/openssl — must be >= 3.5)
 #   OPENSSL_LIB_DIR    (default /usr/local/ssl/lib)
 #   HSM_ROOT           (default: this script's own repo root — see below)
 #   PROVIDER_SO        (default $HSM_ROOT/build/src/vendor/pkcs11-provider/pkcs11-provider.so)
@@ -81,12 +83,19 @@ export LD_LIBRARY_PATH="$OPENSSL_LIB_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 ROOT_WORK="$(mktemp -d /tmp/ossl-provider-harness.XXXXXX)"
 trap 'rm -rf "$ROOT_WORK"' EXIT
 
-PASS=0; FAIL=0; XFAIL=0; XPASS=0
+PASS=0; FAIL=0; XFAIL=0; XPASS=0; SKIP=0
 declare -a FAILED_CASES=()
 
 say()  { printf '\033[1;36m[%s]\033[0m %s\n' "$1" "$2"; }
 show_log() { # display helper: engine attribute-probe noise filtered for READING only
   sed 's/^/    | /' "$1" | grep -v 'ObjectFile.cpp(181)' | head -12
+}
+
+# skip_case <id> <description> <reason> — a case that cannot run in this
+# environment. Counted and printed as SKIP with the reason; it is never
+# counted as a pass.
+skip_case() {
+  SKIP=$((SKIP+1)); printf '  \033[1;33mSKIP \033[0m %-6s %s (skipped: %s)\n' "$1" "$2" "$3"
 }
 
 # run_case <id> <PASS|XFAIL> <description> <fn>
@@ -183,13 +192,31 @@ filesize() { stat -c%s "$1" 2>/dev/null || stat -f%z "$1"; }
 # ─── T0 preflight (hard requirements — refuse to produce a vacuous green) ───
 say preflight "environment"
 VER="$(LD_LIBRARY_PATH=$OPENSSL_LIB_DIR "$OPENSSL_BIN" version 2>/dev/null)"
-case "$VER" in OpenSSL\ 3.6*|OpenSSL\ 3.7*|OpenSSL\ 4.*) : ;; *)
-  echo "FATAL: need OpenSSL >= 3.6 at $OPENSSL_BIN (got: ${VER:-nothing}) — see audit ENV-1/gate --cpp note"; exit 2;; esac
-for f in "$PROVIDER_SO" "$CPP_ENGINE_SO" "$SOFTHSM_UTIL" "$COMPOSITE_PROBE" "$DUMP_INT_PARAM" "$LMS_XDR_VERIFY" "$HSS_PUBKEY_DUMP" "$HSS_W4_KEYGEN" "$HSS_FALLBACK_FIXTURE" "$SKEY_FLOW_PROBE" "$AEAD_PROBE" "$AEAD_EDGE_PROBE" "$SHAKE_SIGN_PROBE" "$AES_XTS_PROBE" "$AES_WRAP_PROBE"; do
+case "$VER" in OpenSSL\ 3.5.*|OpenSSL\ 3.6*|OpenSSL\ 3.7*|OpenSSL\ 4.*) : ;; *)
+  echo "FATAL: need OpenSSL >= 3.5 at $OPENSSL_BIN (got: ${VER:-nothing})"; exit 2;; esac
+# lms_xdr_verify is the test-only LMS checker (links a separate OpenSSL 3.6 with
+# enable-lms; cmake -DLMS_ORACLE_ROOT=...). It is required: HSS/LMS cross-checks
+# must run, never silently pass without it.
+[[ -e "$LMS_XDR_VERIFY" ]] || { echo "FATAL: missing $LMS_XDR_VERIFY — the LMS checker. Build it with cmake -DLMS_ORACLE_ROOT=/opt/openssl-lms-oracle (scripts/gate-container/openssl-lms-oracle.sh)"; exit 2; }
+# skey_flow_probe needs EVP_KDF_derive_SKEY (OpenSSL 3.6+); on 3.5 CMake does not
+# build it and its cases are reported as SKIPPED.
+if [[ -e "$SKEY_FLOW_PROBE" ]]; then HAVE_SKEY_PROBE=1; else HAVE_SKEY_PROBE=0; fi
+# The NIST security-category key parameter exists only in OpenSSL 3.6+ headers;
+# the provider wraps it in #ifdef, so on 3.5 it is simply not offered.
+OPENSSL_INCLUDE_DIR="${OPENSSL_INCLUDE_DIR:-$OPENSSL_LIB_DIR/../include}"
+if grep -q 'OSSL_PKEY_PARAM_SECURITY_CATEGORY' "$OPENSSL_INCLUDE_DIR/openssl/core_names.h" 2>/dev/null; then HAVE_SECCAT=1; else HAVE_SECCAT=0; fi
+SECCAT_SKIP_REASON="OpenSSL $(echo "$VER" | awk '{print $2}') has no OSSL_PKEY_PARAM_SECURITY_CATEGORY (3.6+); provider builds without it"
+SKEY_SKIP_REASON="OpenSSL $(echo "$VER" | awk '{print $2}') has no EVP_KDF_derive_SKEY (3.6+); skey_flow_probe not built"
+for f in "$PROVIDER_SO" "$CPP_ENGINE_SO" "$SOFTHSM_UTIL" "$COMPOSITE_PROBE" "$DUMP_INT_PARAM" "$HSS_PUBKEY_DUMP" "$HSS_W4_KEYGEN" "$HSS_FALLBACK_FIXTURE" "$AEAD_PROBE" "$AEAD_EDGE_PROBE" "$SHAKE_SIGN_PROBE" "$AES_XTS_PROBE" "$AES_WRAP_PROBE"; do
   [[ -e "$f" ]] || { echo "FATAL: missing $f (run the --cpp gate step / cmake build first)"; exit 2; }
 done
 echo "  oracle: $VER; provider: $PROVIDER_SO"
 [[ -n "$RUST_ENGINE_SO" ]] && echo "  rust engine: $RUST_ENGINE_SO" || echo "  rust engine: NOT FOUND (T15 will fail loudly)"
+
+# Run the LMS checker against its own libcrypto (3.6 with enable-lms), not the 3.5
+# one this harness puts on LD_LIBRARY_PATH for everything else.
+LMS_ORACLE_LIB="${LMS_ORACLE_LIB:-/opt/openssl-lms-oracle/lib}"
+lms_oracle_verify() { LD_LIBRARY_PATH="$LMS_ORACLE_LIB" "$LMS_XDR_VERIFY" "$@"; }
 
 MSG="$ROOT_WORK/msg.txt"; echo "openssl-provider harness message $(date -u +%s)" > "$MSG"
 
@@ -1302,7 +1329,11 @@ EOF
   grep -q "\[HKDF\] cross-check PASSED" "$out" || { echo "cross-check vs independent software HKDF+HMAC did not pass"; cat "$out"; return 1; }
   return 0
 }
+if [[ $HAVE_SKEY_PROBE == 1 ]]; then
 run_case T26d PASS "EVP_MAC_init_SKEY(HMAC) closes R24's own gap: full opaque generate->derive_SKEY->init_SKEY chain now succeeds, cross-checked vs independent software HKDF+HMAC (remediation R23)" t26d
+else
+  skip_case T26d "EVP_MAC_init_SKEY(HMAC) closes R24's own gap: full opaque generate->derive_SKEY->init_SKEY chain now succeeds, cross-checked vs independent software HKDF+HMAC (remediation R23)" "$SKEY_SKIP_REASON"
+fi
 
 # ─── T21: composite signatures (remediation R7) ─────────────────────────────
 # The standard openssl CLI cannot drive a composite sign/verify (no keymgmt
@@ -1720,11 +1751,23 @@ t23_case() { # $1=alg $2=expected_category
   [[ "$got" == "$expect" ]] || return 1
 }
 t23() { t23_case ML-DSA-44 2; }
+if [[ $HAVE_SECCAT == 1 ]]; then
 run_case T23 PASS "ML-DSA-44 reports NIST security category 2 (FIPS 204 Table 1)" t23
+else
+  skip_case T23 "ML-DSA-44 reports NIST security category 2 (FIPS 204 Table 1)" "$SECCAT_SKIP_REASON"
+fi
 t23b() { t23_case ML-KEM-768 3; }
+if [[ $HAVE_SECCAT == 1 ]]; then
 run_case T23b PASS "ML-KEM-768 reports NIST security category 3 (FIPS 203 Table 2)" t23b
+else
+  skip_case T23b "ML-KEM-768 reports NIST security category 3 (FIPS 203 Table 2)" "$SECCAT_SKIP_REASON"
+fi
 t23c() { t23_case SLH-DSA-SHA2-128s 1; }
+if [[ $HAVE_SECCAT == 1 ]]; then
 run_case T23c PASS "SLH-DSA-SHA2-128s reports NIST security category 1 (FIPS 205 Table 2)" t23c
+else
+  skip_case T23c "SLH-DSA-SHA2-128s reports NIST security category 1 (FIPS 205 Table 2)" "$SECCAT_SKIP_REASON"
+fi
 
 # ─── T24: HSS/LMS stateful hash-based signatures (remediation R9) ───────────
 # Both openssl-CLI entry points (pkeyutl -sign/-verify, with and without
@@ -1732,7 +1775,7 @@ run_case T23c PASS "SLH-DSA-SHA2-128s reports NIST security category 1 (FIPS 205
 # DIGEST_SIGN/VERIFY here, not plain SIGN/VERIFY as R7's composite.c
 # originally assumed), both sabotage controls, AND a genuine cross-
 # implementation proof: the token's own C_Sign output verified by OpenSSL
-# 3.6.3's independent, from-scratch native LMS implementation (lms_xdr_
+# 3.6's (test-only checker) independent, from-scratch native LMS implementation (lms_xdr_
 # verify, built expressly for this — see that file's header for the two
 # required HSS-vs-bare-LMS wire-format strips and the two non-obvious
 # OpenSSL API calls needed to reach it (EVP_PKEY_verify_message_init, the
@@ -1769,13 +1812,13 @@ t24() { local w; w=$(mk_arena hsssign "$CPP_ENGINE_SO") && use_arena "$w" || ret
 
   # cross-implementation proof: token-signed, OpenSSL-native-LMS-verified
   "$HSS_PUBKEY_DUMP" "$CPP_ENGINE_SO" hsssign "$w/pub.raw" >/dev/null 2>&1 || { echo "hss_pubkey_dump failed"; return 1; }
-  "$LMS_XDR_VERIFY" "$w/pub.raw" "$MSG" "$w/sig.bin" || { echo "cross-implementation LMS verify FAILED"; return 1; }
+  lms_oracle_verify "$w/pub.raw" "$MSG" "$w/sig.bin" || { echo "cross-implementation LMS verify FAILED"; return 1; }
   # and the sabotage twin: the independent verifier must reject it too
-  if "$LMS_XDR_VERIFY" "$w/pub.raw" "$MSG" "$w/tampered.bin" >/dev/null 2>&1
+  if lms_oracle_verify "$w/pub.raw" "$MSG" "$w/tampered.bin" >/dev/null 2>&1
   then echo "tampered HSS signature VERIFIED by the independent LMS implementation"; return 1; fi
   return 0
 }
-run_case T24 PASS "HSS/LMS token sign, default params (size 2352, W4 -- HBS-1, both -rawin and plain dispatch) -> token verify, both sabotage controls rejected, AND cross-verified by OpenSSL 3.6.3's own independent native LMS implementation (remediation R9)" t24
+run_case T24 PASS "HSS/LMS token sign, default params (size 2352, W4 -- HBS-1, both -rawin and plain dispatch) -> token verify, both sabotage controls rejected, AND cross-verified by the independent native LMS implementation of the test-only OpenSSL 3.6 checker (remediation R9)" t24
 
 # T24c — phase-5 R25 (HSS param-set awareness). T24 above only ever
 # exercises the C++ engine's own documented default (LMOTS W8); this
@@ -1808,8 +1851,8 @@ t24c() { local w; w=$(mk_arena hssw4 "$CPP_ENGINE_SO") && use_arena "$w" || retu
   # deriving expected sizes from the decoded key's own lms/lmots type
   # rather than a single hardcoded default -- also part of R25)
   "$HSS_PUBKEY_DUMP" "$CPP_ENGINE_SO" hssw4 "$w/pub.raw" >/dev/null 2>&1 || { echo "hss_pubkey_dump failed"; return 1; }
-  "$LMS_XDR_VERIFY" "$w/pub.raw" "$MSG" "$w/sig.bin" || { echo "W4 cross-implementation LMS verify FAILED"; return 1; }
-  if "$LMS_XDR_VERIFY" "$w/pub.raw" "$MSG" "$w/tampered.bin" >/dev/null 2>&1
+  lms_oracle_verify "$w/pub.raw" "$MSG" "$w/sig.bin" || { echo "W4 cross-implementation LMS verify FAILED"; return 1; }
+  if lms_oracle_verify "$w/pub.raw" "$MSG" "$w/tampered.bin" >/dev/null 2>&1
   then echo "tampered W4 HSS signature VERIFIED by the independent LMS implementation"; return 1; fi
   return 0
 }
@@ -1837,7 +1880,11 @@ t24b() { local w; w=$(mk_arena skeyprobe "$CPP_ENGINE_SO") && use_arena "$w" || 
   grep -q "\[HKDF\] derive_SKEY PASSED" "$out" || { echo "HKDF derive_SKEY did not pass"; cat "$out"; return 1; }
   return 0
 }
+if [[ $HAVE_SKEY_PROBE == 1 ]]; then
 run_case T24b PASS "EVP_SKEY generate (AES + GENERIC-SECRET) and HKDF derive_SKEY stay token-resident, regression guard for a real ctx_status-ordering bug SKEYMGMT alone had (remediation R24)" t24b
+else
+  skip_case T24b "EVP_SKEY generate (AES + GENERIC-SECRET) and HKDF derive_SKEY stay token-resident, regression guard for a real ctx_status-ordering bug SKEYMGMT alone had (remediation R24)" "$SKEY_SKIP_REASON"
+fi
 
 # T27/T27b/T27c/T27d -- phase-5 R26. R26 itself (ChaCha20/ChaCha20-
 # Poly1305) turned out to need a real prerequisite fix first: AES-CTR's
@@ -2781,8 +2828,8 @@ t24d() {
   # (hss_pubkey_dump/lms_xdr_verify are engine-agnostic raw-PKCS11/pure-math
   # tools -- same binaries T24 already uses, just pointed at the Rust .so)
   SOFTHSM2_CONF="$w/softhsm2.conf" SOFTHSMRUST_STATE_FILE="$statefile" "$HSS_PUBKEY_DUMP" "$RUST_ENGINE_SO" rusths "$w/pub.raw" >/dev/null 2>&1 || { echo "hss_pubkey_dump failed (Rust arm)"; return 1; }
-  "$LMS_XDR_VERIFY" "$w/pub.raw" "$MSG" "$w/sig.bin" || { echo "Rust-arm cross-implementation LMS verify FAILED"; return 1; }
-  if "$LMS_XDR_VERIFY" "$w/pub.raw" "$MSG" "$w/tampered.bin" >/dev/null 2>&1
+  lms_oracle_verify "$w/pub.raw" "$MSG" "$w/sig.bin" || { echo "Rust-arm cross-implementation LMS verify FAILED"; return 1; }
+  if lms_oracle_verify "$w/pub.raw" "$MSG" "$w/tampered.bin" >/dev/null 2>&1
   then echo "tampered Rust-arm HSS signature VERIFIED by the independent LMS implementation"; return 1; fi
   return 0
 }
@@ -3401,6 +3448,6 @@ echo
 if [[ ${#FAILED_CASES[@]} -gt 0 ]]; then
   printf '\033[1;31mfailed cases:\033[0m\n'; printf '  - %s\n' "${FAILED_CASES[@]}"
 fi
-echo "OPENSSL-PROVIDER-HARNESS: PASS=$PASS FAIL=$FAIL XFAIL=$XFAIL XPASS=$XPASS"
+echo "OPENSSL-PROVIDER-HARNESS: PASS=$PASS FAIL=$FAIL XFAIL=$XFAIL XPASS=$XPASS SKIP=$SKIP"
 [[ $FAIL -eq 0 && $XPASS -eq 0 ]] || exit 1
 exit 0

@@ -183,7 +183,7 @@ class Notices(Base):
 
     def test_cpp_engine_carries_openssl_softhsm2_and_runtime_texts(self):
         text = self.notices_text("softhsm-cpp-engine")
-        for needle in ("openssl-3.6.3.tar.gz", "Apache-2.0", "SURFnet bv", "Cisco Systems", "CC0-1.0", "Emscripten"):
+        for needle in ("openssl-3.5.10.tar.gz", "Apache-2.0", "SURFnet bv", "Cisco Systems", "CC0-1.0", "Emscripten"):
             self.assertIn(needle, text)
         members = self.members("softhsm-cpp-engine")
         apache = members["public/licenses/engines/softhsm-cpp-engine/LICENSES/openssl/LICENSE.txt"].decode()
@@ -212,10 +212,17 @@ class Notices(Base):
         text = self.notices_text("openssl-pkcs11")
         commit = self.manifest["bundles"]["openssl-pkcs11"]["hsmCommit"]
         for needle in ("AGPL-3.0-only", "Copyright (c) 2026 PQC Today, LLC", f"/tree/{commit}",
-                       "openssl-3.6.3.tar.gz", "0001-apps_startup-register-pkcs11-provider.patch",
+                       "openssl-4.1.1.tar.gz", "0001-apps_startup-register-pkcs11-provider.patch",
+                       "0002-cmp-encrypted-certificate-popo.patch",
                        "pkcs11-provider", "src/vendor/pkcs11-provider/PATCHES.md", "OASIS", "Emscripten",
                        "target wasm32-unknown-emscripten", "rust/fips204-patched/PATCHES.md"):
             self.assertIn(needle, text)
+        # Studio carries its own OpenSSL (4.1.1), separate from the 3.5.10 every other
+        # engine bundle carries: neither bundle may name the other's version.
+        self.assertNotIn("openssl-3.5.10.tar.gz", text)
+        self.assertNotIn("openssl-4.1.1.tar.gz", self.notices_text("softhsm-cpp-engine"))
+        apache = self.members("openssl-pkcs11")["public/licenses/engines/openssl-pkcs11/LICENSES/openssl-cli/LICENSE.txt"].decode()
+        self.assertIn("Apache License", apache)
         # The shims and the Rust engine share one AGPL text; the tarball stores it once.
         agpl = [v.decode() for k, v in self.members("openssl-pkcs11").items()
                 if k.startswith("public/licenses/engines/openssl-pkcs11/LICENSES/") and k.endswith("/AGPL-3.0-only.txt")]

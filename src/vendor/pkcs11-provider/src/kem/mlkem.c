@@ -438,6 +438,7 @@ static int p11prov_mlkem_keymgmt_get_params_fn(void *keydata, OSSL_PARAM params[
         ret = OSSL_PARAM_set_int(p, secbits);
         if (ret != RET_OSSL_OK) return ret;
     }
+#ifdef OSSL_PKEY_PARAM_SECURITY_CATEGORY
     /* Phase 4 R20 (F36-5): NIST claimed security category, FIPS 203
      * Table 2 (1/3/5 for ML-KEM-512/768/1024 — category 2/4 are ML-DSA/
      * SLH-DSA-only, never used here). */
@@ -453,6 +454,7 @@ static int p11prov_mlkem_keymgmt_get_params_fn(void *keydata, OSSL_PARAM params[
         ret = OSSL_PARAM_set_int(p, category);
         if (ret != RET_OSSL_OK) return ret;
     }
+#endif /* OSSL_PKEY_PARAM_SECURITY_CATEGORY */
     p = OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_MAX_SIZE);
     if (p) {
         int ctsize = 0;
@@ -478,6 +480,7 @@ static int p11prov_mlkem_keymgmt_get_params_fn(void *keydata, OSSL_PARAM params[
             p->data_size = pub->ulValueLen;
         }
     }
+#ifdef OSSL_PKEY_PARAM_CMS_RI_TYPE
     /* Tell OpenSSL's CMS layer that this key uses KEMRecipientInfo (RFC 9629).
      * ossl_cms_pkey_get_ri_type() checks this param first; without it the
      * heuristic fallback (EVP_PKEY_encapsulate_init on an HSM private key)
@@ -487,6 +490,7 @@ static int p11prov_mlkem_keymgmt_get_params_fn(void *keydata, OSSL_PARAM params[
         ret = OSSL_PARAM_set_int(p, CMS_RECIPINFO_KEM);
         if (ret != RET_OSSL_OK) return ret;
     }
+#endif /* OSSL_PKEY_PARAM_CMS_RI_TYPE */
     /* R5 prerequisite #1: TLS reads a key's share via
      * EVP_PKEY_get1_encoded_public_key, which is this param — only EC
      * keymgmt had it before (keymgmt.c); ML-KEM's own public bytes ARE the
@@ -531,9 +535,13 @@ static const OSSL_PARAM *p11prov_mlkem_keymgmt_gettable_params_fn(void *provctx)
         OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_ENCODED_PUBLIC_KEY, NULL, 0),
         OSSL_PARAM_int(OSSL_PKEY_PARAM_BITS, NULL),
         OSSL_PARAM_int(OSSL_PKEY_PARAM_SECURITY_BITS, NULL),
+#ifdef OSSL_PKEY_PARAM_SECURITY_CATEGORY
         OSSL_PARAM_int(OSSL_PKEY_PARAM_SECURITY_CATEGORY, NULL),
+#endif
         OSSL_PARAM_int(OSSL_PKEY_PARAM_MAX_SIZE, NULL),
+#ifdef OSSL_PKEY_PARAM_CMS_RI_TYPE
         OSSL_PARAM_int(OSSL_PKEY_PARAM_CMS_RI_TYPE, NULL),
+#endif
         OSSL_PARAM_END,
     };
     return params;

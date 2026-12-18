@@ -1,7 +1,7 @@
 # CMP encrypted-certificate acceptance
 
 These tests use fictional keys and a disposable test directory. They require the
-OpenSSL 3.6.3 source tree with the patches from `wasm/openssl-studio/patches`
+OpenSSL 4.1.1 source tree (the version the Studio bundle is built from) with the patches from `wasm/openssl-studio/patches`
 applied and a native static `libcrypto.a` built in that tree. They test the real
 CMP client and server; the transaction harness serializes and decodes messages at
 the transfer boundary. Run functional acceptance inside PQCToday Sandbox or the
