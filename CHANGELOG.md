@@ -27,6 +27,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   them opaque. All 20 encrypted-certificate cases pass on the patched 4.1.1 tree (see
   `wasm/openssl-studio/README.md`).
 
+### Added
+
+- **The strongSwan IKEv2 engine is now strongSwan 6.2.0 (was 6.0.5).** ML-DSA and ML-KEM are native in 6.2.0, so
+  the engine's own patch shrinks to SLH-DSA. New in the engine: composite ML-DSA signatures (an ML-DSA key plus an
+  ECDSA, RSA or Ed25519 key, 18 variants); key and self-signed certificate generation for them inside the engine
+  (`wasm_gen_composite`); post-quantum pre-shared keys (PPK); and timed IKE and CHILD SA rekeying. The composite
+  private key is held by the engine's daemon, not by the PKCS#11 token, because the strongSwan composite plugin
+  cannot use a token key; composite end-entity certificates carry no SubjectKeyIdentifier (the 6.2.0 certificate
+  builder cannot add one without breaking the key-usage check), so peers are identified by key fingerprint. The
+  default maximum IKE packet size is raised to 200000 so ML-DSA-87, SLH-DSA and large composite certificates
+  complete. A two-peer handshake test (35 scenarios) and a plugin check are part of the local gate (`--strongswan`).
+
 ## [0.33.0] — 2026-11-14
 
 Engine files: engines-7 (`openssl-pkcs11-a013c43c.tar.gz`, built from `a013c43c6`).

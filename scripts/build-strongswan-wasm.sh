@@ -69,6 +69,12 @@ SOFTHSM_WASM_LIB="${SOFTHSM_WASM_LIB:-${HSM_ROOT}/build-wasm/src/lib/libsofthsmv
 
 # Preflight
 command -v emcc       >/dev/null || { echo "[build] ERROR: emcc not in PATH — install emsdk" >&2; exit 1; }
+# In the pinned emsdk image the autotools are not installed: add them (root + apt only).
+if ! command -v autoreconf >/dev/null && [[ "$(id -u)" == 0 ]] && command -v apt-get >/dev/null; then
+    echo "[build] installing build prerequisites (autoconf automake libtool gettext bison flex gperf pkg-config perl bzip2)"
+    apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+        autoconf automake libtool gettext bison flex gperf pkg-config perl bzip2 >/dev/null
+fi
 command -v autoreconf >/dev/null || { echo "[build] ERROR: autoreconf not in PATH" >&2; exit 1; }
 [[ -f "$PQC_PATCH"  ]] || { echo "[build] ERROR: PQC patch not found: $PQC_PATCH"   >&2; exit 1; }
 [[ -f "$WASM_PATCH" ]] || { echo "[build] ERROR: WASM patch not found: $WASM_PATCH" >&2; exit 1; }
