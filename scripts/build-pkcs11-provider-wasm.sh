@@ -26,9 +26,12 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"            # pqctoday-hsm/
 SRC_DIR="$ROOT/src/vendor/pkcs11-provider/src"
-BUILD_DIR="$ROOT/build-wasm/pkcs11-provider"
-INSTALL_LIB="$ROOT/build-wasm/lib"
-OUTPUT_AR="$INSTALL_LIB/libpkcs11-provider.a"
+# BUILD_DIR and OUTPUT_AR can be pointed elsewhere so a bundle that carries its
+# own OpenSSL (the OpenSSL Studio bundle, 4.1.1) builds its own archive against
+# its own headers without touching the shared one built against deps/openssl-wasm.
+BUILD_DIR="${BUILD_DIR:-$ROOT/build-wasm/pkcs11-provider}"
+OUTPUT_AR="${OUTPUT_AR:-$ROOT/build-wasm/lib/libpkcs11-provider.a}"
+INSTALL_LIB="$(dirname "$OUTPUT_AR")"
 
 OPENSSL_WASM="${OPENSSL_WASM:-$ROOT/deps/openssl-wasm}"
 

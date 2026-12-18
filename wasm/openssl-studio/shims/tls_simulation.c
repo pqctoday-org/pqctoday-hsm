@@ -229,7 +229,7 @@ static void format_cert_summary(X509 *cert, char *out, size_t out_sz) {
     return;
   }
   char cn[128] = "";
-  X509_NAME *subj = X509_get_subject_name(cert);
+  const X509_NAME *subj = X509_get_subject_name(cert);
   if (!subj ||
       X509_NAME_get_text_by_NID(subj, NID_commonName, cn, sizeof(cn)) <= 0) {
     if (subj)
