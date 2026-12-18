@@ -98,6 +98,14 @@ parentPort.on('message', (e) => {
         return { rv, sig: rv === 0 ? Array.from(M.HEAPU8.subarray(sp, sp + fl)) : null, sizeQuery: n }
       }
       switch (op) {
+        case 'wasm_gen_composite': {
+          // charon-side composite key + self-signed certificate (strongSwan's own builders); returns the cert PEM
+          const cstr = (str) => { const n = M.lengthBytesUTF8(str) + 1; const p = M._malloc(n); M.stringToUTF8(str, p, n); return p }
+          const pp = M._wasm_gen_composite(cstr(args.type), cstr(args.dn), args.days | 0, cstr(args.keyPath), cstr(args.certPath), args.ca ? 1 : 0)
+          if (!pp) { reply(1, {}); break }
+          const pem = M.UTF8ToString(pp); M._free(pp)
+          reply(0, { pem }); break
+        }
         case 'C_GetSlotList': {
           const cnt = M._malloc(4); dv().setUint32(cnt, 0, true)
           M._C_GetSlotList(1, 0, cnt)

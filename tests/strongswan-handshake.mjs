@@ -37,6 +37,9 @@ const ml = (variant) => ({ kind: 'mldsa', variant })
 const rsa = (bits) => ({ kind: 'rsa', bits })
 const slh = (n) => ({ kind: 'slhdsa', n }) // SLH-DSA-SHA2-<n>s (key type values 27-29 added by strongswan-6.2.0-pqc.patch)
 const comp = (fixture, label) => ({ kind: 'composite', fixture, label })
+// composite key + cert generated INSIDE the daemon's WASM (wasm_gen_composite, strongSwan's own builders), no fixture
+const cg = (type, label) => ({ kind: 'compgen', type, label })
+const isComp = (k) => k.kind === 'composite' || k.kind === 'compgen'
 const S = []
 const add = (s) => S.push(s)
 const KE_STR = {
@@ -71,8 +74,14 @@ add({ name: 'ppk-classical', ke: KEM('classical', 768), auth: 'psk', ppk: { id: 
 add({ name: 'ppk-hybrid', ke: KEM('hybrid', 768), auth: 'psk', ppk: { id: 'ppk-test-1', init: 'pq-secret-0123456789abcdef', resp: 'pq-secret-0123456789abcdef', required: true } })
 // (f) rekey
 add({ name: 'rekey-ike-and-child', ke: KEM('hybrid', 768), auth: 'psk', rekey: { ike: 8, child: 5 }, timeout: 180 })
+// (d2) composite key + certificate generated in the WASM daemon itself (no fixture), several variants
+const CGV = [['mldsa65-ecdsa-p256', 'mldsa65+ecdsa256', 'MLDSA65_ECDSA_P256'], ['mldsa65-rsa3072-pss', 'mldsa65+rsa3072pss', 'MLDSA65_RSA3072_PSS'], ['mldsa65-ed25519', 'mldsa65+ed25519', 'MLDSA65_ED25519']]
+for (const [n, t, l] of CGV) for (const m of ['classical', 'hybrid']) add({ name: `compgen-${n}-${m}`, ke: KEM(m, 768), auth: 'cert', init: cg(t, l), resp: cg(t, l), timeout: 200 })
+// largest composite (ML-DSA-87 + RSA-4096): checks max_packet headroom
+add({ name: 'compgen-mldsa87-rsa4096-pss-classical', ke: KEM('classical', 768), auth: 'cert', init: cg('mldsa87+rsa4096pss', 'MLDSA87_RSA4096_PSS'), resp: cg('mldsa87+rsa4096pss', 'MLDSA87_RSA4096_PSS'), timeout: 300 })
 // negative scenarios: must NOT establish
 add({ name: 'NEG-wrong-psk', ke: KEM('classical', 768), auth: 'psk', psk: { init: 'right-key', resp: 'WRONG-key' }, negative: true, timeout: 40 })
+add({ name: 'NEG-compgen-peer-cert-not-trusted', ke: KEM('classical', 768), auth: 'cert', init: cg('mldsa65+ecdsa256', 'MLDSA65_ECDSA_P256'), resp: cg('mldsa65+ecdsa256', 'MLDSA65_ECDSA_P256'), untrustedPeer: true, negative: true, timeout: 60 })
 add({ name: 'NEG-cert-key-absent', ke: KEM('classical', 768), auth: 'cert', init: ml(65), resp: ml(65), absentKey: 'initiator', negative: true, timeout: 40 })
 add({ name: 'NEG-ppk-mismatch', ke: KEM('classical', 768), auth: 'psk', ppk: { id: 'ppk-test-1', init: 'pq-secret-AAAAAAAAAAAAAAAAAA', resp: 'pq-secret-BBBBBBBBBBBBBBBBBB', required: true }, negative: true, timeout: 40 })
 add({ name: 'NEG-ppk-required-missing', ke: KEM('classical', 768), auth: 'psk', ppk: { id: 'ppk-test-1', init: null, resp: 'pq-secret-BBBBBBBBBBBBBBBBBB', required: true }, negative: true, timeout: 40 })
@@ -186,11 +195,11 @@ function runScenario(sc) {
     const baseEnv = (role) => {
       const e = { STRONGSWAN_CONF_DATA: confData(), WASM_ROLE: role, WASM_FRAGMENTATION: 'yes', WASM_CHILDSA: '1', WASM_IKE_PROPOSAL: ikeStr }
       if (!cert) e.WASM_PSK = psk[role]
-      if (cert && spec[role].kind !== 'composite') {
+      if (cert && !isComp(spec[role])) {
         // ID_KEY_ID identities = the CKA_IDs of the token keys (wasm_backend.c WASM_LOCAL_KEYID / WASM_REMOTE_KEYID)
         const other = role === 'initiator' ? 'responder' : 'initiator'
         e.WASM_LOCAL_KEYID = kid[role].toString('hex')
-        if (spec[other].kind !== 'composite') e.WASM_REMOTE_KEYID = kid[other].toString('hex')
+        if (!isComp(spec[other])) e.WASM_REMOTE_KEYID = kid[other].toString('hex')
       }
       if (sc.ppk) {
         const secret = role === 'initiator' ? sc.ppk.init : sc.ppk.resp
@@ -225,6 +234,7 @@ function runScenario(sc) {
         files[`/etc/ipsec.d/certs/${role}.crt`] = fs.readFileSync(path.join(FIXTURES, `${f.fixture}-${role}.crt`))
         env.WASM_LOCAL_PRIVKEY_FILE = `/etc/ipsec.d/private/${role}.key`
       }
+      if (cert && spec[role].kind === 'compgen') env.WASM_LOCAL_PRIVKEY_FILE = `/etc/ipsec.d/private/${role}.key`
       w.postMessage({ type: 'INIT', payload: { role, proposalMode, auth: cert ? 'dual' : 'psk', netSab: sabs[role], files, env } })
     }
     const provisionRole = async (role) => {
@@ -274,12 +284,25 @@ function runScenario(sc) {
         const certs = {}
         for (const r of roles) {
           if (spec[r].kind === 'composite') continue
+          if (spec[r].kind === 'compgen') {
+            const g = await p11(r, 'wasm_gen_composite', { type: spec[r].type, dn: `CN=vpn-${r}, O=PQC-Simulation`, days: 3650, keyPath: `/etc/ipsec.d/private/${r}.key`, certPath: `/etc/ipsec.d/certs/${r}.crt`, ca: false })
+            if (g.rv) throw new Error(`${r} wasm_gen_composite(${spec[r].type}) failed`)
+            L(`### ${r}: wasm_gen_composite ${spec[r].type} -> ${g.data.pem.length} B certificate PEM, key at /etc/ipsec.d/private/${r}.key`)
+            certs[r] = g.data.pem
+            continue
+          }
           certs[r] = await provisionRole(r)
+        }
+        if (sc.untrustedPeer) {
+          // the responder is handed a DIFFERENT certificate as "the initiator's": same key type, other key
+          const g = await p11('responder', 'wasm_gen_composite', { type: spec.initiator.type, dn: 'CN=impostor, O=PQC-Simulation', days: 3650, keyPath: "/tmp/impostor.key", certPath: "/tmp/impostor.crt", ca: false })
+          if (g.rv) throw new Error('impostor generation failed')
+          certs.initiatorSeenByResponder = g.data.pem
         }
         // each peer needs its own cert and the peer's cert as trust anchor
         const all = { ...certs }
         for (const r of roles) if (spec[r].kind === 'composite') all[r] = fs.readFileSync(path.join(FIXTURES, `${spec[r].fixture}-${r}.crt`), 'utf8')
-        for (const r of roles) workers[r].postMessage({ type: 'WRITE_FILES', payload: { files: { '/etc/ipsec.d/certs/initiator.crt': all.initiator, '/etc/ipsec.d/certs/responder.crt': all.responder } } })
+        for (const r of roles) workers[r].postMessage({ type: 'WRITE_FILES', payload: { files: { '/etc/ipsec.d/certs/initiator.crt': (r === 'responder' && certs.initiatorSeenByResponder) || all.initiator, '/etc/ipsec.d/certs/responder.crt': all.responder } } })
         await new Promise((r) => setTimeout(r, 300))
       }
       for (const r of roles) workers[r].postMessage({ type: 'START' })
@@ -290,8 +313,8 @@ function runScenario(sc) {
     // the expectation is that identity as the OTHER peer printed it in its own "(myself)" signing line
     // (a cross-check between the two daemons, not a constant we computed).
     const myselfId = (role) => { for (const l of lines[role]) { const m = /authentication of '([^']+)' \(myself\) with /.exec(l); if (m) return m[1] } return null }
-    const idOf = (role) => cert ? (spec[role].kind === 'composite' ? myselfId(role) : colon(kid[role])) : (role === 'initiator' ? '192.168.0.1' : '192.168.0.2')
-    const methodOf = (k) => k.kind === 'mldsa' ? `ML_DSA_${k.variant}` : k.kind === 'rsa' ? 'RSA_EMSA_PKCS1_SHA2_256' : k.kind === 'composite' ? k.label : k.kind === 'slhdsa' ? `SLH_DSA_SHA2_${k.n}S` : null
+    const idOf = (role) => cert ? (isComp(spec[role]) ? myselfId(role) : colon(kid[role])) : (role === 'initiator' ? '192.168.0.1' : '192.168.0.2')
+    const methodOf = (k) => k.kind === 'mldsa' ? `ML_DSA_${k.variant}` : k.kind === 'rsa' ? 'RSA_EMSA_PKCS1_SHA2_256' : isComp(k) ? k.label : k.kind === 'slhdsa' ? `SLH_DSA_SHA2_${k.n}S` : null
 
     for (const r of roles) spawn(r)
 
