@@ -6,7 +6,8 @@
 #   dist/openssh-client.{js,wasm}  — ssh client
 #
 # Both are statically linked against:
-#   - OpenSSL 3.6.x WASM (from pqctoday-hsm deps/ or OPENSSL_WASM env)
+#   - OpenSSL 3.5.x WASM, the version scripts/build-openssl-wasm.sh pins
+#     (from pqctoday-hsm deps/ or OPENSSL_WASM env)
 #   - softhsmv3 static archive (SOFTHSM_WASM env or built by pqctoday-hsm root)
 #
 # Prerequisites:
@@ -108,6 +109,11 @@ SHARED_LDFLAGS=(
     "-s" "ASYNCIFY=1"
     "-s" "ASYNCIFY_IMPORTS=['__wasm_read_sab','__wasm_write_sab']"
     "--no-entry"
+    # The softhsmv3 static archive is C++. OpenSSH links with emcc (a C driver),
+    # and from Emscripten 6.0.10 that no longer pulls in the C++ runtime on its
+    # own: wasm-ld stops on undefined operator new / std::__2 symbols. Ask for
+    # it explicitly (the setting is harmless on older Emscripten).
+    "-s" "DEFAULT_TO_CXX=1"
 )
 # Note: SHARED_MEMORY / PTHREAD_POOL_SIZE are intentionally OFF. softhsmv3 and
 # OpenSSL WASM archives (deps/openssl-wasm/, build-wasm/src/lib/) were compiled

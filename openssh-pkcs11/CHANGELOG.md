@@ -7,6 +7,20 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+### Changed — rebuilt on OpenSSL 3.5.10 and Emscripten 6.0.10 (2026-12-18)
+
+- The WASM program now links the OpenSSL 3.5.10 archive that
+  `scripts/build-openssl-wasm.sh` pins, and was built inside the Emscripten
+  image the gate pins by digest (emsdk 6.0.10). No OpenSSH patch or shim needed
+  a change for OpenSSL 3.5.
+- `scripts/build-wasm.sh` adds `-s DEFAULT_TO_CXX=1` to the link flags. The
+  softhsmv3 static archive is C++ and OpenSSH links with `emcc`; on Emscripten
+  6.0.10 the link stopped on undefined `operator new` / `std::__2` symbols
+  without it.
+- `sm1`, `sm5`, `sm6` (11 parameter sets) and `sm7` (5 selections and the
+  negative control) pass on this build. The native sweep
+  (`scripts/native-verify-paramsweep.sh`) was not re-run on OpenSSL 3.5.10.
+
 ### Changed — OpenSSH base moved from 10.3p1 to 10.6p2 (2026-12-18)
 
 - `scripts/build-wasm.sh` and `scripts/native-verify-paramsweep.sh` now pin
