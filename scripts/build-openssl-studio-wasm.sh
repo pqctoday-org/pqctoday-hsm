@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # build-openssl-studio-wasm.sh — Link the OpenSSL Studio engine bundle
-# (`openssl-pkcs11` in engines/bundles.json): the OpenSSL 3.6.3 command-line
+# (`openssl-pkcs11` in engines/bundles.json): the OpenSSL 3.5.10 command-line
 # tool for the browser, with pkcs11-provider and the Rust PKCS#11 engine
 # (softhsmrustv3) linked in statically, plus the C shims the Hub's OpenSSL
 # Studio, TLS, CMS and CMP workshops call.
@@ -20,7 +20,7 @@
 #     scripts/build-openssl-studio-wasm.sh
 #
 # Inputs:
-#   - OpenSSL 3.6.3 source tarball, pinned by SHA-256 (the same pin as
+#   - OpenSSL 3.5.10 source tarball, pinned by SHA-256 (the same pin as
 #     scripts/build-openssl-wasm.sh; the cached tarball is shared with it).
 #     This script configures its own tree WITH the apps, so it cannot reuse
 #     the no-apps library build in deps/openssl-wasm.
@@ -53,8 +53,8 @@
 
 set -euo pipefail
 
-OSSL_VERSION=3.6.3
-OSSL_SHA256="243a86649cf6f23eeb6a2ff2456e09e5d77dd9018a54d3d96b0c6bdd6ba6c7f1"
+OSSL_VERSION=3.5.10
+OSSL_SHA256="809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
 OSSL_URL="https://www.openssl.org/source/openssl-${OSSL_VERSION}.tar.gz"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

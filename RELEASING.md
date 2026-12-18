@@ -19,10 +19,9 @@ PR; a release needs the full evidence set behind it.
    adds:
    - `--cpp` — the C++ `ctest` suite, incl. `p11_v32_compliance_test`
    - `--acvp-wasm` — the 20-suite cross-engine ACVP wasm harness
-   - `--tls-interop` — the §3.3.3 hybrid-TLS-vs-OpenSSL-3.6 proof (needs an
-     OpenSSL ≥ 3.6 build reachable via `OPENSSL_BIN`/`OPENSSL_LIB_DIR` — see
-     the comment above this step in `local-gate.sh` for how to get one into
-     the Rust container)
+   - `--tls-interop` — the §3.3.3 hybrid-TLS-vs-OpenSSL proof (needs an
+     OpenSSL ≥ 3.5 build that lists SecP384r1MLKEM1024, reachable via `OPENSSL_BIN`/`OPENSSL_LIB_DIR` — see
+     the comment above this step in `local-gate.sh`)
    - `--release-xmss` — XMSS/XMSS^MT round trip against the RELEASE wasm
      build (the main conformance harness above only exercises a `--dev` build)
    - `--javajce` — the JavaJCE provider suite (`mvn test`, needs the
@@ -32,9 +31,9 @@ PR; a release needs the full evidence set behind it.
      `pqctoday-sandbox`'s `pqc-grpc` stack up)
    - `--openssl-provider` — the vendored OpenSSL provider
      (`src/vendor/pkcs11-provider`) against both engines under a real
-     OpenSSL 3.6.3 oracle
+     OpenSSL 3.5.10 build (plus a separate test-only OpenSSL 3.6.5 that only checks LMS signatures)
 
-   A run missing `--tls-interop` because no OpenSSL ≥ 3.6 oracle was
+   A run missing `--tls-interop` because no OpenSSL ≥ 3.5 oracle was
    available is a real, note-worthy gap, not a silent skip — say so in the
    release notes rather than letting the §3.3.3 claim imply it ran.
 

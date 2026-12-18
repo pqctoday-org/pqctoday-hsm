@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 set -euo pipefail
-version=3.6.3
-sha256=243a86649cf6f23eeb6a2ff2456e09e5d77dd9018a54d3d96b0c6bdd6ba6c7f1
+version=3.5.10
+sha256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
 mode=${1:?install or verify}
 prefix=${2:?installation prefix}
 profile=${3:?ci or gate}
 case "$profile" in
   ci) flags=(shared) ;;
-  gate) flags=(shared --libdir=lib zlib enable-lms) ;;
+  gate) flags=(shared --libdir=lib zlib) ;;
   *) exit 2 ;;
 esac
 
@@ -39,5 +39,5 @@ algorithms="$("$prefix/bin/openssl" list -kem-algorithms)"
 grep -iq 'ML-KEM-768' <<< "$algorithms"
 if [[ "$profile" == gate ]]; then
   signatures="$("$prefix/bin/openssl" list -signature-algorithms)"
-  grep -iq 'LMS' <<< "$signatures"
+  grep -iq 'ML-DSA' <<< "$signatures"
 fi

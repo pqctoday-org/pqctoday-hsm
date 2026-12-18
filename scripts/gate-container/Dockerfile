@@ -44,9 +44,17 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
       unzip wget xz-utils zlib1g-dev \
  && rm -rf /var/lib/apt/lists/*
 
-# The provider suite uses the gate profile for HSS/LMS verification.
+# OpenSSL 3.5.10 (long-term-support line): the one the engines, provider and
+# tests build and link against.
 COPY openssl.sh /tmp/install-gate-openssl.sh
 RUN bash /tmp/install-gate-openssl.sh install /usr/local/ssl gate
+
+# TEST-ONLY LMS checker: a separate OpenSSL 3.6.5 with enable-lms under its own
+# prefix. 3.5 has no LMS; the gate verifies HSS/LMS signatures with this
+# independent implementation (lms_xdr_verify). End-of-life line: never linked
+# into an engine, the provider or any shipped bundle.
+COPY openssl-lms-oracle.sh /tmp/install-lms-oracle.sh
+RUN bash /tmp/install-lms-oracle.sh install /opt/openssl-lms-oracle
 
 RUN rustup target add wasm32-unknown-unknown wasm32-unknown-emscripten x86_64-unknown-linux-gnu
 

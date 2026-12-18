@@ -183,7 +183,7 @@ class Notices(Base):
 
     def test_cpp_engine_carries_openssl_softhsm2_and_runtime_texts(self):
         text = self.notices_text("softhsm-cpp-engine")
-        for needle in ("openssl-3.6.3.tar.gz", "Apache-2.0", "SURFnet bv", "Cisco Systems", "CC0-1.0", "Emscripten"):
+        for needle in ("openssl-3.5.10.tar.gz", "Apache-2.0", "SURFnet bv", "Cisco Systems", "CC0-1.0", "Emscripten"):
             self.assertIn(needle, text)
         members = self.members("softhsm-cpp-engine")
         apache = members["public/licenses/engines/softhsm-cpp-engine/LICENSES/openssl/LICENSE.txt"].decode()
@@ -212,7 +212,7 @@ class Notices(Base):
         text = self.notices_text("openssl-pkcs11")
         commit = self.manifest["bundles"]["openssl-pkcs11"]["hsmCommit"]
         for needle in ("AGPL-3.0-only", "Copyright (c) 2026 PQC Today, LLC", f"/tree/{commit}",
-                       "openssl-3.6.3.tar.gz", "0001-apps_startup-register-pkcs11-provider.patch",
+                       "openssl-3.5.10.tar.gz", "0001-apps_startup-register-pkcs11-provider.patch",
                        "pkcs11-provider", "src/vendor/pkcs11-provider/PATCHES.md", "OASIS", "Emscripten",
                        "target wasm32-unknown-emscripten", "rust/fips204-patched/PATCHES.md"):
             self.assertIn(needle, text)

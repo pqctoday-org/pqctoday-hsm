@@ -45,7 +45,7 @@ sudo apt-get install build-essential cmake libssl-dev libcppunit-dev
 
 > Ubuntu 24.04's `libssl-dev` is OpenSSL 3.0.13 — below the 3.5.0 floor CMake
 > enforces. If `apt`'s OpenSSL is too old, build one from source (real CI
-> pins and builds 3.6.3 this way — see `.github/workflows/ci.yml`) and pass
+> pins and builds 3.5.10 this way — see `.github/workflows/ci.yml`) and pass
 > `-DOPENSSL_ROOT_DIR=/path/to/that/prefix`.
 
 ### Minimum versions
@@ -53,7 +53,7 @@ sudo apt-get install build-essential cmake libssl-dev libcppunit-dev
 | Dependency | Minimum | Notes |
 |---|---|---|
 | CMake | 3.16 | |
-| OpenSSL | 3.5.0 | CMake enforces this floor with `FATAL_ERROR`; 3.6.2+ is needed for `CKA_SEED` deterministic keygen, and CI is pinned to 3.6.3 |
+| OpenSSL | 3.5.0 | CMake enforces this floor with `FATAL_ERROR`; `CKA_SEED` deterministic keygen uses the 3.5 seed parameters, and CI is pinned to 3.5.10 (the 3.5 long-term-support line) |
 | CppUnit | 1.15 | For p11test only |
 | C++ compiler | C++17 | g++ 11+ or clang++ 14+ |
 
@@ -243,7 +243,7 @@ make p11test_DEPENDENCIES= p11test_LDADD= \
 ## 5. pqc_validate — Algorithm Validation
 
 `pqc_validate` is a standalone C++17 program (in `tests/`) that runs every
-OpenSSL 3.6.0-supported mechanism through the PKCS#11 v3.2 interface, logs
+OpenSSL 3.5-supported mechanism through the PKCS#11 v3.2 interface, logs
 structured results to JSON, and performs symmetric round-trip verification
 with negative tamper tests on each operation.
 
@@ -524,7 +524,7 @@ cmake -B build -DDEFAULT_LOG_LEVEL=DEBUG ...
 
 ## 9. CI Integration
 
-> Real CI (`.github/workflows/ci.yml`) builds OpenSSL 3.6.3 from source
+> Real CI (`.github/workflows/ci.yml`) builds OpenSSL 3.5.10 from source
 > (Ubuntu 24.04's `libssl-dev` is 3.0.13, below the 3.5.0 floor) and runs
 > `ctest --output-on-failure` — it does not build or run `pqc_validate`. The
 > snippet below is illustrative for a project that wants to add the
@@ -656,7 +656,7 @@ bypassing PKCS#11). See `tests/README.md` for the complete file-by-file map.
 This is the harness referenced in §4 above for the probe binaries `ctest`
 does not run. It exercises the vendored `pkcs11-provider`
 (`src/vendor/pkcs11-provider/`) against **both** PKCS#11 engines under a real
-OpenSSL 3.6.3 build — every result is cross-checked against the *other*
+OpenSSL 3.5.10 build (plus a separate, test-only OpenSSL 3.6.5 used just to check LMS/HSS signatures) — every result is cross-checked against the *other*
 implementation (provider-sign → software-verify, software-encap →
 provider-decap), never self-verified. Design record and the full T-case list:
 `docs/openssl-provider-coverage-audit-2026-08-25.md`.
@@ -666,7 +666,7 @@ bash scripts/test-openssl-provider.sh
 ```
 
 Key environment overrides (defaults target the project's own dev container —
-override for a local run): `OPENSSL_BIN` (must be OpenSSL ≥ 3.6, default
+override for a local run): `OPENSSL_BIN` (must be OpenSSL ≥ 3.5, default
 `/usr/local/ssl/bin/openssl`), `HSM_ROOT` (defaults to this script's own repo
 root — always overridable, and self-locating so a `git worktree` checkout
 tests itself rather than silently loading the main tree's binaries),

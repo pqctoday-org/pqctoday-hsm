@@ -1,7 +1,7 @@
 # SoftHSMv3 PKCS#11 v3.2 Algorithm Validation
 
 This document covers `pqc_validate`, a standalone C++17 program that
-exercises every mechanism supported by OpenSSL 3.6.0 through the native
+exercises every mechanism supported by OpenSSL 3.5 through the native
 SoftHSMv3 PKCS#11 v3.2 interface (built by hand with `g++`, not wired into
 `ctest`). It's one of several test harnesses this directory holds — see
 [Other test harnesses in this directory](#other-test-harnesses-in-this-directory)
@@ -20,7 +20,7 @@ doubles as both an ops template and a result store.
 | Item | Minimum version |
 |---|---|
 | Compiler | g++ or clang++ with C++17 support |
-| OpenSSL | 3.3+ (3.6.0 for SLH-DSA) |
+| OpenSSL | 3.5+ (ML-KEM, ML-DSA, SLH-DSA) |
 | SoftHSMv3 | built with `cmake --build build` |
 | nlohmann/json | v3.11.3 (downloaded below) |
 

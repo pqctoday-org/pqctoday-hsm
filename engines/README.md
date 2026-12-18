@@ -72,7 +72,7 @@ The output is deterministic: the same input gives the same bytes.
 ## The OpenSSL Studio bundle
 
 `openssl-pkcs11` (`public/wasm/openssl.js` + `openssl.wasm`) is linked by
-`scripts/build-openssl-studio-wasm.sh` from OpenSSL 3.6.3, this repository's
+`scripts/build-openssl-studio-wasm.sh` from OpenSSL 3.5.10, this repository's
 pkcs11-provider and Rust engine, and the C shims in `wasm/openssl-studio/`.
 It writes to a staging folder, `build-wasm/engines-staging/`, laid out like
 the consumer, so it can be packaged on its own:
