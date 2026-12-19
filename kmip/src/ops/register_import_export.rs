@@ -1149,6 +1149,8 @@ pub fn export(
 pub(crate) struct ExtractedAttrs {
     pub algorithm: Option<crate::kmip30::KmipAlgorithm>,
     pub length: Option<u32>,
+    /// `Recommended Curve` from Cryptographic Domain Parameters (§4.16).
+    pub recommended_curve: Option<u32>,
     pub usage: Option<UsageMask>,
     pub name: Option<String>,
     pub uid: Option<String>,
@@ -1210,7 +1212,7 @@ pub(crate) struct ExtractedAttrs {
 
 pub(crate) fn extract_attrs(attrs: &[Attribute]) -> ExtractedAttrs {
     let mut out = ExtractedAttrs {
-        algorithm: None, length: None, usage: None, name: None, uid: None,
+        algorithm: None, length: None, recommended_curve: None, usage: None, name: None, uid: None,
         activation_date: None, deactivation_date: None, compromise_date: None,
         process_start_date: None, protect_stop_date: None,
         cryptographic_parameters: None, quantum_safe: None,
@@ -1231,6 +1233,9 @@ pub(crate) fn extract_attrs(attrs: &[Attribute]) -> ExtractedAttrs {
         match a {
             Attribute::CryptographicAlgorithm(alg) => out.algorithm = Some(*alg),
             Attribute::CryptographicLength(n)      => out.length = Some(*n),
+            Attribute::CryptographicDomainParameters { recommended_curve: Some(c), .. } => {
+                out.recommended_curve = Some(*c);
+            }
             Attribute::CryptographicUsageMask(m)   => out.usage = Some(*m),
             Attribute::Name(n)                     => out.name = Some(n.clone()),
             Attribute::UniqueIdentifier(u)         => out.uid = Some(u.clone()),

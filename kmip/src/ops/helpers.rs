@@ -431,6 +431,82 @@ fn ec_curve_bits(length: u32) -> u32 {
     }
 }
 
+/// `Cryptographic Length` of a key on `recommended_curve` (KMIP 3.0 §4.17, "the
+/// bit length of parameter Q"). `None` for a curve this server does not offer.
+pub(crate) fn curve_length(recommended_curve: u32) -> Option<u32> {
+    use crate::kmip30::algos::recommended_curve as rc;
+    match recommended_curve {
+        rc::P_256 => Some(256),
+        rc::P_384 => Some(384),
+        rc::P_521 => Some(521),
+        rc::CURVE25519 => Some(255),
+        rc::CURVE448 => Some(448),
+        _ => None,
+    }
+}
+
+/// Whether a client's `length` can describe a key on `recommended_curve`.
+/// X25519 also accepts 256: its keys are 32 bytes and clients send that.
+pub(crate) fn length_fits_curve(length: u32, recommended_curve: u32) -> bool {
+    use crate::kmip30::algos::recommended_curve as rc;
+    curve_length(recommended_curve) == Some(length)
+        || (recommended_curve == rc::CURVE25519 && length == 256)
+}
+
+/// Settle the one size an ECDSA/ECDH request asks for. A client may send
+/// `Cryptographic Length`, `Recommended Curve` (KMIP 3.0 §4.16) or both; the
+/// result is the curve's length whenever a curve was named, so the policy name,
+/// the engine key and the stored record all follow from it. A curve the
+/// algorithm cannot use, or a length that contradicts the curve, is refused:
+/// picking either one would silently make a key the client did not ask for.
+/// Any other algorithm, and any request without a curve, keeps its length.
+pub(crate) fn resolve_ec_length(
+    algorithm: KmipAlgorithm,
+    length: Option<u32>,
+    recommended_curve: Option<u32>,
+) -> std::result::Result<Option<u32>, KmipError> {
+    use crate::kmip30::algos::recommended_curve as rc;
+    let Some(curve) = recommended_curve else { return Ok(length) };
+    let supported = match algorithm {
+        KmipAlgorithm::Ecdsa => matches!(curve, rc::P_256 | rc::P_384 | rc::P_521),
+        KmipAlgorithm::Ecdh => curve_length(curve).is_some(),
+        _ => return Ok(length),
+    };
+    if !supported {
+        return Err(KmipError::invalid_attribute_value(format!(
+            "{} RecommendedCurve 0x{curve:08x} not supported",
+            algorithm.spec_name()
+        )));
+    }
+    if let Some(n) = length.filter(|n| !length_fits_curve(*n, curve)) {
+        return Err(KmipError::invalid_attribute_value(format!(
+            "CryptographicLength {n} contradicts RecommendedCurve 0x{curve:08x}"
+        )));
+    }
+    Ok(curve_length(curve))
+}
+
+/// `(length, recommended_curve)` carried by a fully qualified policy name:
+/// `ECDSA-P384` → (384, P-384), `RSA-3072` → (3072, none), `X25519` →
+/// (255, CURVE25519). Both are `None` for a name with no classical size.
+pub(crate) fn size_from_name(name: &str) -> (Option<u32>, Option<u32>) {
+    use crate::kmip30::algos::recommended_curve as rc;
+    match name {
+        "X25519" => return (Some(255), Some(rc::CURVE25519)),
+        "X448" => return (Some(448), Some(rc::CURVE448)),
+        _ => {}
+    }
+    let length = classical_length_from_name(name);
+    let is_ec = name.starts_with("ECDSA-") || name.starts_with("ECDH-");
+    let curve = length.filter(|_| is_ec).and_then(|bits| match bits {
+        256 => Some(rc::P_256),
+        384 => Some(rc::P_384),
+        521 => Some(rc::P_521),
+        _ => None,
+    });
+    (length, curve)
+}
+
 /// Curve/size-qualify a *bare* canonical algorithm STRING for policy
 /// evaluation (Y3). The string counterpart to [`qualified_name`], used at the
 /// Create / CreateKeyPair / Encrypt / Decrypt / MAC gates where the handler
