@@ -10,6 +10,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **strongSwan WASM engine: the IPsec tunnel (ESP) now negotiates AES-256-GCM.** The CHILD_SA proposal was fixed to
+  AES-256-CBC with HMAC-SHA-256 (`aes256-sha256`), whatever the IKE algorithms were. It is now `aes256gcm16`, the ESP
+  algorithm the CNSA 2.0 IPsec profile draft asks for, and the new `WASM_ESP_PROPOSAL` variable replaces it (same
+  syntax as `esp_proposals` in `swanctl.conf`); an unparsable value refuses the CHILD_SA instead of falling back.
+  The handshake test now checks the ESP proposal and the installed cipher on both peers in every scenario, also after
+  a rekey, and adds a CNSA 2.0 suite, the override, and two refusal cases.
 - **`openssh-pkcs11`: OpenSSH base moved from 10.3p1 to 10.6p2.** The ML-DSA
   and SLH-DSA patches applied unchanged. The connector now also signs
   OpenSSH's own composite key `ssh-mldsa44-ed25519` on the token (two token

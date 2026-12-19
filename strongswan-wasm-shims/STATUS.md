@@ -27,7 +27,9 @@ detail on everything below.
 - **CHILD_SA negotiation** — `kernel_wasm.c` (Tier A stub `kernel_ipsec_t`)
   lets a real CHILD_SA negotiate (real proposals, nonces, traffic selectors,
   KEYMAT derivation) with SADB/SPD "installation" as SUCCESS no-ops, since the
-  browser has no kernel IPsec stack. Opt-in via `WASM_CHILDSA=1`. Browser-
+  browser has no kernel IPsec stack. Opt-in via `WASM_CHILDSA=1`. The ESP
+  proposal is AES-256-GCM (`aes256gcm16`) since 2026-12-19, AES-256-CBC with
+  HMAC-SHA-256 before; `WASM_ESP_PROPOSAL` replaces it. Browser-
   verified: both the responder's `N(TS_UNACCEPTABLE)` (missing traffic
   selectors on the child config) and an intermittent initiator
   `unable to allocate SPI from kernel` (registration race) were found and

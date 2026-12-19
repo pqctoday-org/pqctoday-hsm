@@ -180,7 +180,10 @@ static const char *proposal_ike_pqc       = "aes256-sha256-mlkem768";
  * ("...mlkem768-ke1_ecp256"); "...mlkem768-ecp256" would merely offer both
  * as KE alternatives. */
 static const char *proposal_ike_hybrid    = "aes256-sha256-ecp256-ke1_mlkem768";
-static const char *proposal_esp           = "aes256-sha256";
+/* ESP default: AES-256-GCM with a 16-byte ICV, an AEAD, so no separate
+ * integrity algorithm (the ESP algorithm the CNSA 2.0 IPsec profile asks for).
+ * Until 2026-12-19 this was "aes256-sha256" (AES-256-CBC + HMAC-SHA-256). */
+static const char *proposal_esp           = "aes256gcm16";
 
 /* Implemented in kernel_wasm.c — registers the Tier A stub kernel_ipsec_t
  * backend so CHILD_SA SPI allocation / SA install succeed without a kernel. */
@@ -547,8 +550,26 @@ void wasm_setup_config(int unused)
     child_data.mode = MODE_TUNNEL;
     child_data.start_action = ACTION_NONE;
     child_cfg = child_cfg_create("wasm-child", &child_data);
-    child_cfg->add_proposal(child_cfg, proposal_create_from_string(PROTO_ESP,
-                                                                   (char *)proposal_esp));
+    /* WASM_ESP_PROPOSAL, if set, replaces the default ESP proposal (same syntax
+     * as esp_proposals in swanctl.conf, one proposal), like WASM_IKE_PROPOSAL
+     * does for IKE. An unparsable value is an error: the child_cfg then has no
+     * proposal and the CHILD_SA is refused, never a silent fallback. */
+    {
+        const char *esp_env  = getenv("WASM_ESP_PROPOSAL");
+        const char *esp_prop = (esp_env && *esp_env) ? esp_env : proposal_esp;
+        proposal_t *esp = proposal_create_from_string(PROTO_ESP, esp_prop);
+
+        if (esp)
+        {
+            child_cfg->add_proposal(child_cfg, esp);
+            DBG1(DBG_CFG, "WASM: ESP proposal %s", esp_prop);
+        }
+        else
+        {
+            DBG1(DBG_CFG, "WASM: ESP proposal '%s' is invalid, CHILD_SA will be refused",
+                 esp_prop);
+        }
+    }
 
     /* Role-aware traffic selectors. Without any configured TS the child_cfg's
      * traffic_selector_list_t is empty, so the responder's narrowing in

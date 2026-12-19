@@ -14,6 +14,8 @@
 // A scenario passes only if ALL of these hold (see check()):
 //   * both peers log "IKE_SA <name>[n] established between"  and  "CHILD_SA <name>{n} established with"
 //   * both peers log the IKE proposal selected (exact string per scenario)
+//   * every "selected proposal: ESP:…" line on both peers is the expected one (AES-256-GCM unless the
+//     scenario sets WASM_ESP_PROPOSAL), also after a rekey, and the CHILD_SA is installed with that cipher
 //   * both peers log "authentication of '<OTHER peer's identity>' with <expected method> successful"
 //     (charon's own "(myself)" signing lines are never accepted as verification)
 //   * scenario extras: PPK used on both peers, IKE_SA / CHILD_SA rekeyed, …
@@ -46,12 +48,17 @@ const KE_STR = {
   classical: () => 'aes256-sha256-ecp256',
   pure: (n) => `aes256-sha256-mlkem${n}`,
   hybrid: (n) => `aes256-sha256-ecp256-ke1_mlkem${n}`,
+  cnsa2: () => 'aes256gcm16-prfsha384-ecp384-ke1_mlkem1024',
 }
 const KE_SEL = { // proposal string charon logs as "selected proposal: IKE:…"
   classical: () => 'IKE:AES_CBC_256/HMAC_SHA2_256_128/PRF_HMAC_SHA2_256/ECP_256',
   pure: (n) => `IKE:AES_CBC_256/HMAC_SHA2_256_128/PRF_HMAC_SHA2_256/ML_KEM_${n}`,
   hybrid: (n) => `IKE:AES_CBC_256/HMAC_SHA2_256_128/PRF_HMAC_SHA2_256/ECP_256/KE1_ML_KEM_${n}`,
+  cnsa2: () => 'IKE:AES_GCM_16_256/PRF_HMAC_SHA2_384/ECP_384/KE1_ML_KEM_1024',
 }
+// ESP: what charon logs as "selected proposal: ESP:…" and as "using <cipher> for encryption" when it installs the CHILD_SA
+const ESP_GCM = { sel: 'ESP:AES_GCM_16_256/NO_EXT_SEQ', cipher: 'AES_GCM_16' } // engine default (proposal_esp in wasm_backend.c)
+const ESP_CBC = { sel: 'ESP:AES_CBC_256/HMAC_SHA2_256_128/NO_EXT_SEQ', cipher: 'AES_CBC' }
 const kes = [['classical', 768], ['hybrid', 768], ['pure', 768]]
 for (const [m, n] of kes) add({ name: `psk-${m}`, ke: KEM(m, n), auth: 'psk' })
 for (const [m, n] of kes) add({ name: `mldsa65-${m}`, ke: KEM(m, n), auth: 'cert', init: ml(65), resp: ml(65) })
@@ -74,6 +81,9 @@ add({ name: 'ppk-classical', ke: KEM('classical', 768), auth: 'psk', ppk: { id: 
 add({ name: 'ppk-hybrid', ke: KEM('hybrid', 768), auth: 'psk', ppk: { id: 'ppk-test-1', init: 'pq-secret-0123456789abcdef', resp: 'pq-secret-0123456789abcdef', required: true } })
 // (f) rekey
 add({ name: 'rekey-ike-and-child', ke: KEM('hybrid', 768), auth: 'psk', rekey: { ike: 8, child: 5 }, timeout: 180 })
+// (h) ESP: CNSA 2.0 IKE algorithms with the default AES-256-GCM ESP, and the WASM_ESP_PROPOSAL override
+add({ name: 'cnsa2-psk', ke: KEM('cnsa2', 1024), auth: 'psk' })
+add({ name: 'esp-override-cbc', ke: KEM('hybrid', 768), auth: 'psk', esp: { init: 'aes256-sha256', resp: 'aes256-sha256', expect: ESP_CBC } })
 // (d2) composite key + certificate generated in the WASM daemon itself (no fixture), several variants
 const CGV = [['mldsa65-ecdsa-p256', 'mldsa65+ecdsa256', 'MLDSA65_ECDSA_P256'], ['mldsa65-rsa3072-pss', 'mldsa65+rsa3072pss', 'MLDSA65_RSA3072_PSS'], ['mldsa65-ed25519', 'mldsa65+ed25519', 'MLDSA65_ED25519']]
 for (const [n, t, l] of CGV) for (const m of ['classical', 'hybrid']) add({ name: `compgen-${n}-${m}`, ke: KEM(m, 768), auth: 'cert', init: cg(t, l), resp: cg(t, l), timeout: 200 })
@@ -83,6 +93,9 @@ add({ name: 'compgen-mldsa87-rsa4096-pss-classical', ke: KEM('classical', 768), 
 add({ name: 'NEG-wrong-psk', ke: KEM('classical', 768), auth: 'psk', psk: { init: 'right-key', resp: 'WRONG-key' }, negative: true, timeout: 40 })
 add({ name: 'NEG-compgen-peer-cert-not-trusted', ke: KEM('classical', 768), auth: 'cert', init: cg('mldsa65+ecdsa256', 'MLDSA65_ECDSA_P256'), resp: cg('mldsa65+ecdsa256', 'MLDSA65_ECDSA_P256'), untrustedPeer: true, negative: true, timeout: 60 })
 add({ name: 'NEG-cert-key-absent', ke: KEM('classical', 768), auth: 'cert', init: ml(65), resp: ml(65), absentKey: 'initiator', negative: true, timeout: 40 })
+// no common ESP proposal / unparsable ESP proposal: the IKE_SA may come up, the CHILD_SA must not
+add({ name: 'NEG-esp-mismatch', ke: KEM('classical', 768), auth: 'psk', esp: { init: 'aes256-sha256', resp: null }, negative: 'child', timeout: 40 })
+add({ name: 'NEG-esp-invalid', ke: KEM('classical', 768), auth: 'psk', esp: { init: null, resp: 'not-a-cipher' }, negative: 'child', timeout: 40 })
 add({ name: 'NEG-ppk-mismatch', ke: KEM('classical', 768), auth: 'psk', ppk: { id: 'ppk-test-1', init: 'pq-secret-AAAAAAAAAAAAAAAAAA', resp: 'pq-secret-BBBBBBBBBBBBBBBBBB', required: true }, negative: true, timeout: 40 })
 add({ name: 'NEG-ppk-required-missing', ke: KEM('classical', 768), auth: 'psk', ppk: { id: 'ppk-test-1', init: null, resp: 'pq-secret-BBBBBBBBBBBBBBBBBB', required: true }, negative: true, timeout: 40 })
 
@@ -146,6 +159,7 @@ const confData = (rekey) => `charon {
       net = 1
       enc = 1
       cfg = 2
+      chd = 2
       lib = 2
     }
   }
@@ -191,7 +205,7 @@ function runScenario(sc) {
     const p11 = (role, op, args) => new Promise((res) => { const id = reqId++; pending.set(id, res); workers[role].postMessage({ type: 'PANEL_PKCS11', payload: { reqId: id, op, args } }) })
 
     const ikeStr = KE_STR[sc.ke.mode](sc.ke.size)
-    const proposalMode = sc.ke.mode === 'hybrid' ? 2 : sc.ke.mode === 'pure' ? 1 : 0
+    const proposalMode = sc.ke.mode === 'hybrid' || sc.ke.mode === 'cnsa2' ? 2 : sc.ke.mode === 'pure' ? 1 : 0
     const baseEnv = (role) => {
       const e = { STRONGSWAN_CONF_DATA: confData(), WASM_ROLE: role, WASM_FRAGMENTATION: 'yes', WASM_CHILDSA: '1', WASM_IKE_PROPOSAL: ikeStr }
       if (!cert) e.WASM_PSK = psk[role]
@@ -205,6 +219,8 @@ function runScenario(sc) {
         const secret = role === 'initiator' ? sc.ppk.init : sc.ppk.resp
         if (secret) { e.WASM_PPK_ID = sc.ppk.id; e.WASM_PPK = secret; if (sc.ppk.required) e.WASM_PPK_REQUIRED = '1' }
       }
+      const esp = role === 'initiator' ? sc.esp?.init : sc.esp?.resp
+      if (esp) e.WASM_ESP_PROPOSAL = esp
       if (sc.rekey) { e.WASM_IKE_REKEY_SECS = String(sc.rekey.ike); e.WASM_CHILD_REKEY_SECS = String(sc.rekey.child) }
       return e
     }
@@ -328,6 +344,11 @@ function runScenario(sc) {
         res[`${me}.IKE_SA`] = has(/IKE_SA \S+\[\d+\] established between/)
         res[`${me}.CHILD_SA`] = has(/CHILD_SA \S+\{\d+\} established with/)
         res[`${me}.proposal`] = has(new RegExp('selected proposal: ' + KE_SEL[sc.ke.mode](sc.ke.size).replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&') + '\\s*$'))
+        const esp = sc.esp?.expect ?? ESP_GCM
+        const espLines = L_.filter((l) => /selected proposal: ESP:/.test(l))
+        res[`${me}.ESP proposal`] = espLines.length > 0 && espLines.every((l) => l.trimEnd().endsWith('selected proposal: ' + esp.sel))
+        const ciphers = L_.map((l) => /using (\S+) for encryption/.exec(l)?.[1]).filter(Boolean)
+        res[`${me}.ESP cipher installed`] = ciphers.length > 0 && ciphers.every((c) => c === esp.cipher)
         // verification of the OTHER peer; "(myself)" lines are excluded by construction
         let id = idOf(other), method
         if (cert) method = methodOf(spec[other]); else method = 'pre-shared key'
@@ -349,7 +370,15 @@ function runScenario(sc) {
     }
     const failMarker = () => roles.some((r) => lines[r].some((l) => /AUTHENTICATION_FAILED|authentication failed|MAC mismatched|no private key found|PPK required|no shared key found|failed to authenticate/i.test(l)))
     const established = () => roles.some((r) => lines[r].some((l) => /IKE_SA \S+\[\d+\] established between/.test(l)))
+    const childUp = () => roles.some((r) => lines[r].some((l) => /CHILD_SA \S+\{\d+\} established with/.test(l)))
+    const childRefused = () => roles.some((r) => lines[r].some((l) => /NO_PROPOSAL_CHOSEN|no acceptable proposal found/i.test(l)))
     const pollTimer = setInterval(() => {
+      if (sc.negative === 'child') {
+        if (childUp()) return finish({ status: 'FAIL', detail: 'negative scenario but a CHILD_SA was established' })
+        if (childRefused() && Date.now() - t0 > 8000) return finish({ status: 'PASS', detail: 'CHILD_SA refused as required (no proposal chosen)' })
+        if (Date.now() - t0 > timeoutMs) return finish({ status: 'FAIL', detail: 'no CHILD_SA, but no refusal logged either' })
+        return
+      }
       if (sc.negative) {
         if (established()) return finish({ status: 'FAIL', detail: 'negative scenario but an IKE_SA was established' })
         if (Date.now() - t0 > timeoutMs || (failMarker() && Date.now() - t0 > 8000)) {
