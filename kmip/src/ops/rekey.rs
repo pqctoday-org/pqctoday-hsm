@@ -306,13 +306,9 @@ pub fn rekey_key_pair(
     // Request > inherited (per half; algorithm is pair-wide).
     let client_algo = priv_x.algorithm.or(pub_x.algorithm);
     let mut algo = client_algo.unwrap_or(old_priv.algorithm);
-    // Request > inherited for the generation length too: an explicit
-    // `CryptographicLength` in the re-key template drives the RSA modulus
-    // size / ECDSA curve; otherwise the family default applies (as before).
-    let mut key_length = priv_x.length.or(pub_x.length);
-    // Set when the policy substituted the algorithm — the new records then take
-    // the substituted length, NOT the old key's (which belonged to the old alg).
-    let mut substituted = false;
+    // `(length, curve)` of a policy-substituted target, which then sizes the new
+    // key instead of the request or the old key.
+    let mut substituted: Option<(Option<u32>, Option<u32>)> = None;
 
     // Plane-1 policy gate against the private half being replaced. As with
     // ReKey, a `Decision::RekeyAndProceed` substitutes the replacement
@@ -350,16 +346,41 @@ pub fn rekey_key_pair(
             }
             Decision::RekeyAndProceed { new_algorithm, .. } if client_algo.is_none() => {
                 algo = super::create_key_pair::parse_algorithm(&new_algorithm).map_err(&fail)?;
-                // A PQC target's parameter set fixes its size (length 0); only
-                // classical targets carry a length suffix worth honoring. Either
-                // way the OLD length must not carry over onto the new algorithm.
-                key_length =
-                    Some(super::helpers::classical_length_from_name(&new_algorithm).unwrap_or(0));
-                substituted = true;
+                // A PQC target's parameter set fixes its size; only classical
+                // targets name one. Either way the OLD length and curve must not
+                // carry over onto the new algorithm.
+                substituted = Some(super::helpers::size_from_name(&new_algorithm));
             }
             _ => {}
         }
     }
+
+    // Size the replacement: policy target > request > the key being replaced.
+    // The same values size the engine key and both records below, so a re-keyed
+    // P-384 or RSA-3072 pair stays one, in the engine and on record.
+    let requested_length = priv_x.length.or(pub_x.length);
+    let requested_curve = priv_x.recommended_curve.or(pub_x.recommended_curve);
+    let same_algorithm = algo == old_priv.algorithm;
+    let (key_length, recommended_curve) = if let Some(target) = substituted {
+        target
+    } else if requested_length.is_some() || requested_curve.is_some() {
+        // A length on its own keeps the old curve only where it describes it.
+        let curve = requested_curve.or(old_priv.recommended_curve.filter(|c| {
+            same_algorithm
+                && requested_length.is_some_and(|n| super::helpers::length_fits_curve(n, *c))
+        }));
+        let length = super::helpers::resolve_ec_length(algo, requested_length, curve)
+            .map_err(&fail)?;
+        (length, curve)
+    } else if same_algorithm {
+        let curve = old_priv.recommended_curve; // §4.16 — the curve survives rekey
+        let length = curve
+            .and_then(super::helpers::curve_length)
+            .or(Some(old_priv.cryptographic_length).filter(|n| *n != 0));
+        (length, curve)
+    } else {
+        (None, None)
+    };
 
     // Plane-3 — same keygen path as Create Key Pair.
     let mech = algo.to_pkcs11_mech(PkcsOp::KeyGen).ok_or_else(|| {
@@ -376,7 +397,7 @@ pub fn rekey_key_pair(
         key_length,
         mech,
         None, // rekey generates fresh material, never from a client seed
-        old_priv.recommended_curve, // preserve the base object's RecommendedCurve (§4.16) — an X25519/X448/NIST ECDH key rekeys to the same curve
+        recommended_curve,
         pub_x.usage.unwrap_or(old_pub.usage_mask),
         priv_x.usage.unwrap_or(old_priv.usage_mask),
     )
@@ -387,35 +408,24 @@ pub fn rekey_key_pair(
     let priv_dates = replacement_dates(&old_priv, now, req.offset, DateTable::ReKeyKeyPair);
     let pub_dates = replacement_dates(&old_pub, now, req.offset, DateTable::ReKeyKeyPair);
 
-    // When the policy substituted the algorithm, `key_length` holds the new
-    // algorithm's size (0 for PQC) — that wins over the old key's length.
-    let priv_length = priv_x
-        .length
-        .or(if substituted { key_length } else { None })
-        .unwrap_or(old_priv.cryptographic_length);
-    let pub_length = pub_x
-        .length
-        .or(if substituted { key_length } else { None })
-        .unwrap_or(old_pub.cryptographic_length);
-
     let mut new_priv = inherited_replacement_base(&old_priv, now);
     new_priv.algorithm = algo;
-    new_priv.cryptographic_length = priv_length;
+    new_priv.cryptographic_length = key_length.unwrap_or(0);
     new_priv.usage_mask = priv_x.usage.unwrap_or(old_priv.usage_mask);
     new_priv.pkcs11_cka_id = generated.cka_id_priv;
     new_priv.digest_value = generated.digest_priv;
-    new_priv.recommended_curve = old_priv.recommended_curve; // KMIP 3.0 §4.16 — curve survives rekey
+    new_priv.recommended_curve = recommended_curve;
     apply_dates(&mut new_priv, &priv_dates, &priv_x, now);
     new_priv.name = priv_x.name.clone().or_else(|| old_priv.name.clone());
     new_priv.links.insert(LINK_REPLACED_OBJECT.to_string(), old_priv.uid.clone());
 
     let mut new_pub = inherited_replacement_base(&old_pub, now);
     new_pub.algorithm = algo;
-    new_pub.cryptographic_length = pub_length;
+    new_pub.cryptographic_length = key_length.unwrap_or(0);
     new_pub.usage_mask = pub_x.usage.unwrap_or(old_pub.usage_mask);
     new_pub.pkcs11_cka_id = generated.cka_id_pub;
     new_pub.digest_value = generated.digest_pub;
-    new_pub.recommended_curve = old_pub.recommended_curve; // KMIP 3.0 §4.16 — curve survives rekey
+    new_pub.recommended_curve = recommended_curve;
     apply_dates(&mut new_pub, &pub_dates, &pub_x, now);
     new_pub.name = pub_x.name.clone().or_else(|| old_pub.name.clone());
     new_pub.links.insert(LINK_REPLACED_OBJECT.to_string(), old_pub.uid.clone());

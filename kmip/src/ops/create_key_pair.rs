@@ -121,6 +121,17 @@ pub fn create_key_pair(
     let (algorithm_in, algo_enum, key_length, usage_mask, recommended_curve) = extract_template(&req);
     let _ = (priv_x.algorithm, pub_x.algorithm); // silence unused; merged via extract_template
 
+    // Settle length vs. curve BEFORE the policy gate, so a rule naming
+    // `ECDSA-P384` or `X25519` sees the curve the engine will really use.
+    let requested_length = key_length;
+    let key_length = match algo_enum {
+        Some(a) => match super::helpers::resolve_ec_length(a, key_length, recommended_curve) {
+            Ok(n) => n,
+            Err(err) => return fail(deps, correlation_id, op_canonical, err),
+        },
+        None => key_length,
+    };
+
     // ── Plane 1: policy gate ────────────────────────────────────────────
     // Y1: custom attributes may ride on any of the three attribute groups —
     // combine them so `require_custom_attribute` sees the classification tag.
@@ -164,10 +175,11 @@ pub fn create_key_pair(
         p_req.mechanism = super::helpers::mechanism_params_from_cp(a, PkcsOp::KeyGen, None);
     }
 
-    let resolved_algorithm = match deps.engine.evaluate(&p_req) {
-        Decision::Allow { algorithm_override, .. } => match algorithm_override.or(algorithm_in) {
-            Some(a) => a,
-            None => {
+    let (resolved_algorithm, policy_chose) = match deps.engine.evaluate(&p_req) {
+        Decision::Allow { algorithm_override, .. } => match (algorithm_override, algorithm_in) {
+            (Some(a), _) => (a, true),
+            (None, Some(a)) => (a, false),
+            (None, None) => {
                 return fail(
                     deps,
                     correlation_id,
@@ -225,28 +237,32 @@ pub fn create_key_pair(
         }
     }
 
-    // Label-only Montgomery KEM: when the policy resolved the algorithm to
-    // `X25519`/`X448` (a name, not a template CryptographicDomainParameters),
-    // supply the matching RecommendedCurve + §6.7 mech-info length here so the
-    // engine generates the right curve and `qualified_name` renders the stored
-    // key distinctly (255 → X25519, 448 → X448) instead of colliding with
-    // real P-curves as `ECDH-P256`.
-    let (recommended_curve, montgomery_length) = {
-        use crate::kmip30::algos::recommended_curve as rc;
-        match resolved_algorithm.as_str() {
-            "X25519" => (Some(rc::CURVE25519), Some(255u32)),
-            "X448" => (Some(rc::CURVE448), Some(448u32)),
-            _ => (recommended_curve, None),
+    // Size the key from what policy resolved. When policy supplied or replaced
+    // the algorithm with a sized name (`ECDSA-P384`, `RSA-3072`, `X25519`), that
+    // name is what the gating rules approved, so its size wins and the client's
+    // length/curve, which described another algorithm, is dropped. An unsized
+    // name (`ECDSA`) keeps the client's size.
+    // `key_length` sizes BOTH the engine key and the stored record, so the two
+    // cannot disagree.
+    let (key_length, recommended_curve) = if policy_chose {
+        match super::helpers::size_from_name(&resolved_algorithm) {
+            (Some(n), curve) => {
+                // Report a NIST curve only to a client that named one; X25519 and
+                // X448 always need it, the curve being what identifies them.
+                let montgomery = matches!(resolved_algorithm.as_str(), "X25519" | "X448");
+                (Some(n), curve.filter(|_| montgomery || recommended_curve.is_some()))
+            }
+            (None, _) if matches!(kmip_algo, KmipAlgorithm::Ecdsa | KmipAlgorithm::Ecdh) => {
+                match super::helpers::resolve_ec_length(kmip_algo, key_length, recommended_curve) {
+                    Ok(n) => (n, recommended_curve),
+                    Err(err) => return fail(deps, correlation_id, op_canonical, err),
+                }
+            }
+            (None, _) => (requested_length, None),
         }
+    } else {
+        (key_length, recommended_curve)
     };
-    // Size the record from the policy-resolved name on the label-only path
-    // (`RSA-2048` → 2048, `ECDSA-P384` → 384) so the stored key carries its
-    // real length — otherwise a label-only key persisted length 0 and the UI /
-    // GetAttributes reported no size. Montgomery curves get their §6.7 length
-    // above; PQC parameter sets encode their own size (None here).
-    let stored_length = key_length
-        .or(montgomery_length)
-        .or_else(|| super::helpers::classical_length_from_name(&resolved_algorithm));
 
     // ── Plane 3: would call C_GenerateKeyPair ───────────────────────────
     // PKCS#11 v3.2 §C.7.1 — signature in pkcs11f.h:
@@ -378,12 +394,12 @@ pub fn create_key_pair(
     let pub_usage = pub_x.usage.unwrap_or_else(UsageMask::empty);
     let priv_state = super::register_import_export::compute_initial_state(now, &priv_x);
     let pub_state = super::register_import_export::compute_initial_state(now, &pub_x);
-    let _ = (usage_mask, key_length); // silence unused warnings
+    let _ = usage_mask; // silence unused warning
     deps.store.put(super::helpers::stamp_owner(ObjectRecord {
         uid: priv_uid.clone(),
         object_type: ObjectType::PrivateKey,
         algorithm: kmip_algo,
-        cryptographic_length: priv_x.length.or(stored_length).unwrap_or(0),
+        cryptographic_length: key_length.unwrap_or(0),
         usage_mask: priv_usage,
         state: priv_state,
         pkcs11_cka_id: pkcs11_cka_id_priv,
@@ -467,7 +483,7 @@ pub fn create_key_pair(
         uid: pub_uid.clone(),
         object_type: ObjectType::PublicKey,
         algorithm: kmip_algo,
-        cryptographic_length: pub_x.length.or(stored_length).unwrap_or(0),
+        cryptographic_length: key_length.unwrap_or(0),
         usage_mask: pub_usage,
         state: pub_state,
         pkcs11_cka_id: pkcs11_cka_id_pub,
@@ -1037,10 +1053,10 @@ fn native_generate_keypair(
     result.map_err(|rv| super::helpers::ck_rv_to_kmip_error(rv, "CreateKeyPair"))
 }
 
-/// Map KMIP `CryptographicLength` to a NIST curve. KMIP doesn't carry a
-/// dedicated `Recommended Curve` attribute in our v0.1 surface, so we infer
-/// from the length: 256 ⇒ P-256, 384 ⇒ P-384, 521 ⇒ P-521. Default (no
-/// length supplied) is P-256.
+/// Map the resolved key length to a NIST curve: 256 ⇒ P-256, 384 ⇒ P-384,
+/// 521 ⇒ P-521, and P-256 when the request named no size. A `Recommended
+/// Curve` has already been folded into the length by
+/// `helpers::resolve_ec_length`.
 fn ecdsa_curve_from_length(
     key_length: Option<u32>,
 ) -> std::result::Result<softhsmrustv3::native::EccCurve, KmipError> {
