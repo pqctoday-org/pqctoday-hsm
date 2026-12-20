@@ -26,7 +26,10 @@
 //! | Random Number Generator | "Set to the random number generator used for creating the new managed object. Not copied" — both report the honest `Unspecified` OsRng (see `get_attributes`) |
 //!
 //! **Precedence** (documented for K19 interplay): request `Attributes`
-//! > inherited values > Set Defaults. The §6.1.60 Object Defaults are
+//! > inherited values > Set Defaults. Policy then has the last word, as it
+//! does for Create: the rules are checked against the key this request would
+//! make, and a substitution rule that matches it decides the replacement's
+//! algorithm and size even when the client named one. The §6.1.60 Object Defaults are
 //! NOT applied here at all — defaults only fill gaps, and inheritance
 //! always supplies algorithm / length / usage mask from the existing
 //! object, so there is never a gap for a default to fill.
@@ -147,16 +150,17 @@ pub fn rekey(
     // Defaults never fire here).
     let x = super::register_import_export::extract_attrs(&req.template_attribute);
     let mut algo = x.algorithm.unwrap_or(orig.algorithm);
-    let mut length = x.length.unwrap_or(orig.cryptographic_length);
+    // Records written before Create stored the default size hold 0 for it.
+    let inherited_length = Some(orig.cryptographic_length).filter(|n| *n != 0);
+    let mut length =
+        x.length.or(inherited_length).unwrap_or(super::create::DEFAULT_SYMMETRIC_BITS);
     let usage = x.usage.unwrap_or(orig.usage_mask);
 
-    // Plane-1 policy gate against the object being replaced. Unlike the
-    // client-driven §6.1.53 ReKey (like-for-like), the crypto-agility engine
-    // can SUBSTITUTE the replacement algorithm: a `Decision::RekeyAndProceed`
-    // (e.g. AES-128 → AES-256) means the sweep-driven ReKey adopts the policy's
-    // target. An explicit client-template algorithm still wins (request >
-    // policy) — so we only consult the substitution when the client didn't
-    // pin one.
+    // Plane-1 policy gate against the key this request would make. The
+    // crypto-agility engine can SUBSTITUTE it: `Decision::RekeyAndProceed`
+    // (e.g. AES-128 → AES-256) means the gating rules approved the target, so
+    // the target is what gets generated, whether or not the client named an
+    // algorithm. Honouring the client's instead would make an unchecked key.
     {
         let stored_attrs = super::helpers::strip_x_prefixes(&orig.custom_attributes);
         let algo_name = super::helpers::qualified_name(algo, length);
@@ -172,7 +176,7 @@ pub fn rekey(
             Decision::Deny { kmip_reason, human, .. } => {
                 return Err(fail(KmipError::failed(kmip_reason.to_result_reason(), human)));
             }
-            Decision::RekeyAndProceed { new_algorithm, .. } if x.algorithm.is_none() => {
+            Decision::RekeyAndProceed { new_algorithm, .. } => {
                 algo = super::create_key_pair::parse_algorithm(&new_algorithm).map_err(&fail)?;
                 length = super::helpers::classical_length_from_name(&new_algorithm)
                     .unwrap_or(length);
@@ -303,31 +307,51 @@ pub fn rekey_key_pair(
     let priv_x = super::register_import_export::extract_attrs(&priv_attrs);
     let pub_x = super::register_import_export::extract_attrs(&pub_attrs);
 
-    // Request > inherited (per half; algorithm is pair-wide).
-    let client_algo = priv_x.algorithm.or(pub_x.algorithm);
-    let mut algo = client_algo.unwrap_or(old_priv.algorithm);
-    // `(length, curve)` of a policy-substituted target, which then sizes the new
-    // key instead of the request or the old key.
-    let mut substituted: Option<(Option<u32>, Option<u32>)> = None;
+    // The key this request would make: request > inherited (per half;
+    // algorithm and size are pair-wide). The size settled here sizes the engine
+    // key and both records, so a re-keyed P-384 or RSA-3072 pair stays one.
+    let mut algo = priv_x.algorithm.or(pub_x.algorithm).unwrap_or(old_priv.algorithm);
+    let priv_usage = priv_x.usage.unwrap_or(old_priv.usage_mask);
+    let pub_usage = pub_x.usage.unwrap_or(old_pub.usage_mask);
+    let requested_length = priv_x.length.or(pub_x.length);
+    let requested_curve = priv_x.recommended_curve.or(pub_x.recommended_curve);
+    let same_algorithm = algo == old_priv.algorithm;
+    let (mut key_length, mut recommended_curve) =
+        if requested_length.is_some() || requested_curve.is_some() {
+            // A length on its own keeps the old curve only where it describes it.
+            let curve = requested_curve.or(old_priv.recommended_curve.filter(|c| {
+                same_algorithm
+                    && requested_length.is_some_and(|n| super::helpers::length_fits_curve(n, *c))
+            }));
+            let length = super::helpers::resolve_ec_length(algo, requested_length, curve)
+                .map_err(&fail)?;
+            (length, curve)
+        } else if same_algorithm {
+            let curve = old_priv.recommended_curve; // §4.16 — the curve survives rekey
+            let length = curve
+                .and_then(super::helpers::curve_length)
+                .or(Some(old_priv.cryptographic_length).filter(|n| *n != 0));
+            (length, curve)
+        } else {
+            (None, None)
+        };
 
-    // Plane-1 policy gate against the private half being replaced. As with
+    // Plane-1 policy gate, against that key and not the one being replaced: a
+    // pair may leave a size the policy forbids but not move to one. As with
     // ReKey, a `Decision::RekeyAndProceed` substitutes the replacement
-    // algorithm (RSA-2048 → ML-DSA-44) when the client didn't pin one — this
-    // is what makes the Migration sweep a series of real KMIP ReKeyKeyPair ops.
+    // (RSA-2048 → ML-DSA-44) — this is what makes the Migration sweep a series
+    // of real KMIP ReKeyKeyPair ops.
     {
         let stored_attrs = super::helpers::strip_x_prefixes(&old_priv.custom_attributes);
-        let algo_name =
-            super::helpers::qualified_name(old_priv.algorithm, old_priv.cryptographic_length);
+        let algo_name = super::helpers::qualified_name(algo, key_length.unwrap_or(0));
         // Modular-policy plan (2026-08-28) — refine the bare "ReKeyKeyPair"
-        // op into "ReKeyKeyPair:<purpose>" from the STORED pair's usage
-        // mask (a rekey targets an existing pair, so unlike CreateKeyPair
-        // there is no request template to scan). This is what lets a
-        // scoped signing/key-establishment/encryption module's rules name
-        // this op at all — see `dispatcher::purpose_suffix_from_mask` and
-        // `policy::rule::scope_ops`.
+        // op into "ReKeyKeyPair:<purpose>" from the private half's usage mask.
+        // This is what lets a scoped signing/key-establishment/encryption
+        // module's rules name this op at all — see
+        // `dispatcher::purpose_suffix_from_mask` and `policy::rule::scope_ops`.
         let op_canonical = format!(
             "ReKeyKeyPair:{}",
-            crate::dispatcher::purpose_suffix_from_mask(old_priv.usage_mask)
+            crate::dispatcher::purpose_suffix_from_mask(priv_usage)
         );
         let mut p_req = PolicyRequest::minimal(
             &op_canonical,
@@ -336,6 +360,9 @@ pub fn rekey_key_pair(
             correlation_id,
             &stored_attrs,
         );
+        // The name also carries the engine's default size when none was asked for.
+        p_req.key_length = super::helpers::classical_length_from_name(&algo_name).or(key_length);
+        p_req.usage_mask = Some(priv_usage | pub_usage);
         p_req.state = Some(state_name(old_priv.state));
         p_req.name = old_priv.name.as_deref();
         p_req.current_object_algorithm = Some(&algo_name);
@@ -344,43 +371,16 @@ pub fn rekey_key_pair(
             Decision::Deny { kmip_reason, human, .. } => {
                 return Err(fail(KmipError::failed(kmip_reason.to_result_reason(), human)));
             }
-            Decision::RekeyAndProceed { new_algorithm, .. } if client_algo.is_none() => {
+            Decision::RekeyAndProceed { new_algorithm, .. } => {
                 algo = super::create_key_pair::parse_algorithm(&new_algorithm).map_err(&fail)?;
                 // A PQC target's parameter set fixes its size; only classical
-                // targets name one. Either way the OLD length and curve must not
-                // carry over onto the new algorithm.
-                substituted = Some(super::helpers::size_from_name(&new_algorithm));
+                // targets name one. Either way the size and curve of the key
+                // that was replaced or asked for must not carry over.
+                (key_length, recommended_curve) = super::helpers::size_from_name(&new_algorithm);
             }
             _ => {}
         }
     }
-
-    // Size the replacement: policy target > request > the key being replaced.
-    // The same values size the engine key and both records below, so a re-keyed
-    // P-384 or RSA-3072 pair stays one, in the engine and on record.
-    let requested_length = priv_x.length.or(pub_x.length);
-    let requested_curve = priv_x.recommended_curve.or(pub_x.recommended_curve);
-    let same_algorithm = algo == old_priv.algorithm;
-    let (key_length, recommended_curve) = if let Some(target) = substituted {
-        target
-    } else if requested_length.is_some() || requested_curve.is_some() {
-        // A length on its own keeps the old curve only where it describes it.
-        let curve = requested_curve.or(old_priv.recommended_curve.filter(|c| {
-            same_algorithm
-                && requested_length.is_some_and(|n| super::helpers::length_fits_curve(n, *c))
-        }));
-        let length = super::helpers::resolve_ec_length(algo, requested_length, curve)
-            .map_err(&fail)?;
-        (length, curve)
-    } else if same_algorithm {
-        let curve = old_priv.recommended_curve; // §4.16 — the curve survives rekey
-        let length = curve
-            .and_then(super::helpers::curve_length)
-            .or(Some(old_priv.cryptographic_length).filter(|n| *n != 0));
-        (length, curve)
-    } else {
-        (None, None)
-    };
 
     // Plane-3 — same keygen path as Create Key Pair.
     let mech = algo.to_pkcs11_mech(PkcsOp::KeyGen).ok_or_else(|| {
@@ -398,8 +398,8 @@ pub fn rekey_key_pair(
         mech,
         None, // rekey generates fresh material, never from a client seed
         recommended_curve,
-        pub_x.usage.unwrap_or(old_pub.usage_mask),
-        priv_x.usage.unwrap_or(old_priv.usage_mask),
+        pub_usage,
+        priv_usage,
     )
     .map_err(&fail)?;
 
@@ -411,7 +411,7 @@ pub fn rekey_key_pair(
     let mut new_priv = inherited_replacement_base(&old_priv, now);
     new_priv.algorithm = algo;
     new_priv.cryptographic_length = key_length.unwrap_or(0);
-    new_priv.usage_mask = priv_x.usage.unwrap_or(old_priv.usage_mask);
+    new_priv.usage_mask = priv_usage;
     new_priv.pkcs11_cka_id = generated.cka_id_priv;
     new_priv.digest_value = generated.digest_priv;
     new_priv.recommended_curve = recommended_curve;
@@ -422,7 +422,7 @@ pub fn rekey_key_pair(
     let mut new_pub = inherited_replacement_base(&old_pub, now);
     new_pub.algorithm = algo;
     new_pub.cryptographic_length = key_length.unwrap_or(0);
-    new_pub.usage_mask = pub_x.usage.unwrap_or(old_pub.usage_mask);
+    new_pub.usage_mask = pub_usage;
     new_pub.pkcs11_cka_id = generated.cka_id_pub;
     new_pub.digest_value = generated.digest_pub;
     new_pub.recommended_curve = recommended_curve;

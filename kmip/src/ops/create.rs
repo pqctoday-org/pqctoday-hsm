@@ -110,10 +110,11 @@ pub fn create(
         p_req.mechanism = super::helpers::mechanism_params_from_cp(a, PkcsOp::KeyGen, None);
     }
 
-    let resolved = match deps.engine.evaluate(&p_req) {
-        Decision::Allow { algorithm_override, .. } => match algorithm_override.or(algorithm_in) {
-            Some(a) => a,
-            None => {
+    let (resolved, policy_chose) = match deps.engine.evaluate(&p_req) {
+        Decision::Allow { algorithm_override, .. } => match (algorithm_override, algorithm_in) {
+            (Some(a), _) => (a, true),
+            (None, Some(a)) => (a, false),
+            (None, None) => {
                 return Err(fail_err(
                     deps,
                     correlation_id,
@@ -144,10 +145,11 @@ pub fn create(
 
     let algo = parse_sym_algorithm(&resolved)?;
 
-    // The resolved string carries the policy's size choice ("AES-128" from a
-    // name-patterned default); a label-only template has no length attribute,
-    // so derive it — otherwise the generated key silently ignores the policy.
-    let key_length = key_length.or_else(|| super::helpers::classical_length_from_name(&resolved));
+    // When policy supplied or replaced the algorithm, its sized name
+    // ("AES-256") is what the gating rules approved, so that size wins over the
+    // client's. With no size from either, record what the engine will generate.
+    let policy_length = super::helpers::classical_length_from_name(&resolved).filter(|_| policy_chose);
+    let key_length = policy_length.or(key_length).or(Some(DEFAULT_SYMMETRIC_BITS));
 
     // KMIP 3.0 §11 — reject `QuantumSafe=true` claims on non-PQC
     // algorithms. QS-M-2 pins this with AES + QuantumSafe=true →
@@ -256,6 +258,9 @@ pub fn create(
     })
 }
 
+/// Size of a symmetric key when neither the client nor policy names one.
+pub(crate) const DEFAULT_SYMMETRIC_BITS: u32 = 256;
+
 /// Plane-3 symmetric keygen shared by Create (§6.1.8) and Re-key
 /// (§6.1.53, K21). Generates the key inside the engine when a session
 /// is wired (AES → `native::generate_aes_key`, HMAC →
@@ -288,7 +293,7 @@ pub(crate) fn engine_generate_symmetric(
     if let Some(session) = session {
         let (native_fn, result) = match algo {
             KmipAlgorithm::Aes => {
-                let bits = key_length.unwrap_or(256);
+                let bits = key_length.unwrap_or(DEFAULT_SYMMETRIC_BITS);
                 (
                     "native::generate_aes_key",
                     softhsmrustv3::native::generate_aes_key(
@@ -300,7 +305,7 @@ pub(crate) fn engine_generate_symmetric(
                 )
             }
             KmipAlgorithm::HmacSha256 | KmipAlgorithm::HmacSha384 | KmipAlgorithm::HmacSha512 => {
-                let bits = key_length.unwrap_or(256);
+                let bits = key_length.unwrap_or(DEFAULT_SYMMETRIC_BITS);
                 (
                     "native::generate_generic_secret",
                     softhsmrustv3::native::generate_generic_secret(
