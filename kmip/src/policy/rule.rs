@@ -795,7 +795,15 @@ impl Rule {
                 reason,
                 ..
             } => match (resolved_algorithm, req.key_length) {
-                (Some(algo), Some(bits)) if algo_matches(algorithm, algo) && bits < *min_bits => {
+                // `key_length` is what the client asked for. After a
+                // substitution (AES-128 → AES-256) the resolved name carries
+                // the size of the key that will exist, so that one is checked.
+                (Some(algo), Some(requested))
+                    if algo_matches(algorithm, algo)
+                        && crate::ops::helpers::classical_length_from_name(algo)
+                            .unwrap_or(requested)
+                            < *min_bits =>
+                {
                     Some(GatingDeny {
                         kmip_reason: DenyReason::InvalidCryptographicParameters,
                         human: reason.clone(),
@@ -2633,6 +2641,11 @@ mod tests {
         assert!(r.check_pass2(&req, Some("RSA")).is_none());
         req.key_length = Some(4096);
         assert!(r.check_pass2(&req, Some("RSA")).is_none());
+        // A substituted target is judged by its own size, in both directions.
+        req.key_length = Some(2048);
+        assert!(r.check_pass2(&req, Some("RSA-3072")).is_none());
+        req.key_length = Some(4096);
+        assert!(r.check_pass2(&req, Some("RSA-2048")).is_some());
     }
 
     #[test]
